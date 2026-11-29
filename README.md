@@ -4,6 +4,22 @@
 A GitHub template for creating a centralized Git super-repo that consolidates your projects using Git submodules. Each project is maintained as an independent submodule, preserving its own history and versioning while enabling a one-clone, multi-device workflow.
 <!-- TEMPLATE_END -->
 
+Everything is driven by one command: **`wsp`**. It is a single-file Python CLI
+(standard library only, 3.11+) that replaces the old pile of shell scripts.
+
+```bash
+wsp status      # branch, head, dirty and ahead/behind for every submodule
+wsp add URL     # add a project (ignore=all, .gitmodules sorted, README updated)
+wsp update      # fast-forward everything, commit the pointer bumps
+wsp doctor      # preflight checks; exit 1 when something is broken
+
+wsp homelab             # status card for one folder
+wsp homelab log -5      # any git command, run inside that folder
+ws homelab              # jump into it (after: eval "$(wsp shell-init)")
+```
+
+`ws` is installed as a short alias.
+
 ---
 
 ## Getting Started
@@ -17,86 +33,116 @@ A GitHub template for creating a centralized Git super-repo that consolidates yo
    <!-- CLONE_URL_START -->git clone --recursive <your-workspace-url><!-- CLONE_URL_END -->
    cd workspace
    ```
-3. Run the setup script:
+3. Install the CLI and initialise the checkout:
    ```bash
-   chmod +x .automations/install.sh
-   ./.automations/install.sh
+   ./install.sh --setup --shell-init
    ```
 
+`install.sh` links `wsp` (and `ws`) into `/usr/local/bin`, installs bash
+completion, and `--setup` runs `wsp init --customize`, which fills in the clone
+URL, the SSH key e-mail and, outside a template repo, removes this template
+section. `--shell-init` adds the `ws <folder>` jump shortcut to your shell rc.
 <!-- TEMPLATE_END -->
+
+Prefer no install step? `./bin/wsp` works in place, and every command accepts
+`--root <checkout>`.
+
+---
+
+## The `wsp` CLI
+
+| Command | What it does |
+|---|---|
+| `wsp status [name...] [--json]` | Table of submodules: branch, head, state (`clean`, `dirty`, `behind`, `drift`, `branch:feature`, `uninitialized`), ahead/behind, path |
+| `wsp list [--urls\|--paths\|--json]` | Names, URLs or absolute paths |
+| `wsp show <name> [git args...]` | Status card for one submodule, or run git there (same as `wsp <name>`) |
+| `wsp cd <name>` | Print a path: `cd "$(wsp cd NAME)"` |
+| `wsp shell-init` | Print the `ws <folder>` shell function for `eval` |
+| `wsp add <url> [path]` | Add a submodule. `--branch main`, `--commit`, `--push`, `--sign`, `-m MSG`. Prompts for the URL when omitted |
+| `wsp remove <name>` | Deinit, `git rm`, drop `.git/modules` cache and the folder. `--force` discards local changes |
+| `wsp update [name...]` | Fast-forward each submodule, stage the pointer bumps, commit and push. `--no-pull`, `--no-push`, `--no-stash`, `--normalize-only`, `--ci` |
+| `wsp sync` | `git submodule sync` + `update --init --recursive`, then check out the configured branch and pull (`--no-checkout`, `--no-pull`) |
+| `wsp doctor [--json] [--strict]` | Preflight checks; exit 1 on a failure, `--strict` also fails on warnings |
+| `wsp tree [--check]` | Regenerate the README file tree; `--check` exits 1 when it is stale |
+| `wsp exec [--only NAME] -- <cmd>` | Run a command in every submodule |
+| `wsp path <name>` | Print a submodule's absolute path (handy for `cd "$(wsp path x)"`) |
+| `wsp convert-ssh` | Rewrite GitHub HTTPS remotes (workspace, `.gitmodules`, submodules) to SSH |
+| `wsp init [--customize]` | Initialise a fresh clone and optionally fill README placeholders |
+
+Global flags: `--root DIR`, `--dry-run` (print mutations, change nothing),
+`-v` (print every git command), `--version`.
+
+### Folder shortcuts
+
+The first argument can be a folder name instead of a command. A unique prefix
+works too:
+
+```bash
+wsp homelab                 # status card: branch, head, last commit, dirty files
+wsp homelab log --oneline -5   # git runs in homelab/
+wsp homelab status             # same as: git -C homelab status
+wsp home                    # unique prefix, resolved for you
+```
+
+Commands win over folders, so a submodule named `status` is still reachable as
+`wsp show status`.
+
+To actually change directory, install the shell function:
+
+```bash
+eval "$(wsp shell-init)"     # add to ~/.bashrc or ~/.zshrc
+ws homelab                   # cd into the submodule
+ws status                    # everything else passes through to wsp
+```
+
+`./install.sh --shell-init` appends that line for you.
+
+### What `wsp update` does, exactly
+
+1. Sorts and normalises `.gitmodules`, then regenerates the README tree.
+2. Pulls the workspace with `--ff-only` (warns instead of failing when offline).
+3. For each submodule: fetches the configured branch and fast-forwards **only**
+   when that branch is checked out. Dirty work is stashed and restored. A
+   feature branch or detached HEAD is reported and left untouched.
+4. Stages the new pointers, commits (`chore: bump a, b to latest upstream`) and
+   pushes unless `--no-push`. `--ci` disables stashing and is what the nightly
+   workflow uses.
+
+`--dry-run` prints the same plan without touching the working tree.
 
 ---
 
 ## SSH Key Setup
 
-This workspace uses SSH URLs for Git operations. All automation scripts expect SSH format (`git@github.com:...`).
+All automation expects SSH URLs (`git@github.com:...`).
 
-### Generate SSH Key (if you don't have one)
+### Generate a key (if you don't have one)
 ```bash
 ssh-keygen -t ed25519 -C "your-email@example.com"
-# Press Enter to accept default file location
-# Optionally enter a passphrase
 ```
 
-### Add SSH Key to GitHub
-1. Copy your public key:
-   ```bash
-   cat ~/.ssh/id_ed25519.pub
-   ```
-2. Go to GitHub → Settings → SSH and GPG keys → New SSH key
-3. Paste your public key and save
+### Add it to GitHub
+1. `cat ~/.ssh/id_ed25519.pub`
+2. GitHub → Settings → SSH and GPG keys → New SSH key → paste → save
 
-### Verify Setup
+### Verify
 ```bash
 ssh -T git@github.com
-# Should return: "Hi username! You've successfully authenticated..."
+# Hi username! You've successfully authenticated...
 ```
 
-### Convert Existing HTTPS Remotes to SSH (Optional)
-If your existing repos use HTTPS, convert them:
+### Convert existing HTTPS remotes
 ```bash
-git remote set-url origin git@github.com:username/repo.git
+wsp convert-ssh
 ```
 
-### GitHub CLI & HTTPS Support
-
-The GitHub CLI (`gh`) works fine over HTTPS. If you prefer HTTPS you can clone, add, or update submodules with URLs such as `https://github.com/username/repo.git`.
-
-| Protocol | URL Format |
+| Protocol | URL format |
 |----------|-----------|
 | SSH | `git@github.com:username/repo.git` |
 | HTTPS | `https://github.com/username/repo.git` |
 
-All automation scripts (`add-submodule.sh`, `update.sh`) expect SSH format. The workflows still function properly when the repository is cloned via HTTPS — the only extra step is switching the remote URLs to SSH.
-
-#### Quick Script — Convert All Remotes to SSH
-
-```bash
-chmod +x .automations/convert-to-ssh.sh
-./.automations/convert-to-ssh.sh
-```
-
-This converts the main repo and all submodule remotes from HTTPS to SSH in one go. It's safe to rerun at any time.
-
-#### Manual Conversion (Submodules)
-
-```bash
-git submodule foreach '
-  url=$(git remote get-url origin)
-  if [[ $url == https://* ]]; then
-    sshurl=${url/https:\/\/github.com\//git@github.com:}
-    git remote set-url origin "$sshurl"
-  fi
-'
-```
-
-#### GH CLI Usage Tip
-
-```bash
-gh repo view --web   # opens the repository in the browser
-```
-
-The GH CLI automatically uses the remote URL format you have configured (SSH or HTTPS).
+The CLI works with either; `convert-ssh` is for people who want key-based auth
+everywhere.
 
 ---
 
@@ -104,19 +150,24 @@ The GH CLI automatically uses the remote URL format you have configured (SSH or 
 
 ```filetree
 workspace/
-├─ .automations/             # automation scripts
-│  ├─ add-submodule.sh       # add new submodule (auto-sorts everything)
-│  ├─ bootstrap.sh           # clone-time submodule branch checkout
-│  ├─ convert-to-ssh.sh      # convert HTTPS remotes to SSH
-│  ├─ generate-tree.sh       # shared tree generation logic
-│  ├─ install.sh             # setup script for new workspaces
-│  ├─ remove-submodule.sh    # remove submodule completely
-│  └─ update.sh              # update all submodules, commit & push
+├─ .automations/             # thin shims - the logic lives in bin/wsp
+│  ├─ add-submodule.sh       # wsp add
+│  ├─ bootstrap.sh           # wsp sync
+│  ├─ convert-to-ssh.sh      # wsp convert-ssh
+│  ├─ remove-submodule.sh    # wsp remove
+│  └─ update.sh              # wsp update
 ├─ .github/                  # hidden github automation scripts
 │  └─ workflows/             # all workflows for github automations
 │     └─ nightly-update.yml  # automated nightly updates at 02:00 UTC
+├─ bin/                      # the wsp CLI (one file, stdlib only)
+│  └─ wsp                    # status, add, update, sync, doctor, tree
+├─ completions/              # shell completion
+│  └─ wsp.bash               # bash completion
+├─ tests/                    # CLI test suite (real git, no mocks)
+│  └─ test_wsp.py            # python3 -m unittest discover -s tests
 ├─ .gitignore                # root ignores
 ├─ .gitmodules               # defines all submodules (ignore = all)
+├─ install.sh                # link wsp into PATH
 └─ README.md                 # this file
 ```
 
@@ -124,242 +175,154 @@ workspace/
 
 ## Why This Structure?
 
-* **Single-Clone Onboarding** – Clone once, get everything; no more juggling dozens of repos
-* **Independent Versioning** – Submodules maintain separate commit histories and release cycles
-* **Zero Noise** – `ignore = all` silences pointer drift until you intentionally update
-* **Multi-Device Consistency** – Same codebase on any laptop, desktop, or CI agent
-* **Modular Experimentation** – Add or remove projects without polluting the super-repo history
-* **Developer-Safe** – Local changes are never lost during automation runs
-* **Automated Updates** – GitHub Actions keeps everything synchronized with zero manual effort
+* **Single-clone onboarding** - clone once, get everything
+* **Independent versioning** - submodules keep their own history and releases
+* **Zero noise** - `ignore = all` silences pointer drift until you update
+* **Multi-device consistency** - same codebase on any machine or CI agent
+* **Modular experimentation** - add and remove projects without polluting the
+  super-repo history
+* **Developer-safe updates** - local changes are stashed and restored, never lost
+* **Automated maintenance** - GitHub Actions keeps everything in sync
 
 ---
 
 ## Daily Workflow
 
-### Update All Submodules
+```bash
+wsp status            # where am I?
+wsp doctor            # is anything broken?
+wsp update            # pull everything and commit the bumps
+```
+
+`wsp update` is the single entry point. It also normalises `.gitmodules` and
+regenerates the README tree on every run. Useful flags:
 
 ```bash
-chmod +x .automations/update.sh
-.automations/update.sh
+wsp update --dry-run          # preview, change nothing
+wsp update --no-push          # commit locally only
+wsp update --no-pull          # skip the workspace pull
+wsp update --normalize-only   # .gitmodules + README only
+wsp update proj-a proj-b      # only these submodules
 ```
 
-`update.sh` is the single entry point: it also sorts `.gitmodules` and regenerates
-the README tree on every run. Useful flags: `--dry-run` (preview only), `--no-push`
-(commit locally), `--ci` (force GitHub Actions mode), `--normalize-only`
-(config + README only), `--help`.
+Local development is safe: a dirty submodule is stashed as
+`wsp-update-backup-<name>`, updated, then restored. A submodule on a feature
+branch is reported and skipped rather than being switched under you.
 
-This script intelligently handles updates based on where it runs:
-
-**Local Development (Your Computer):**
-* Detects your current branch and uncommitted changes in each submodule
-* Temporarily switches to configured default branch (main) for updates
-* Fetches and pulls latest changes from remote
-* **Automatically restores your original branch and stashed changes** after update
-* Your work is 100% preserved - no data loss, no surprises
-
-**GitHub Actions (CI/CD):**
-* Runs fast on default branch for clean automation
-* Fetches, pulls, and pushes all submodule updates
-* Creates descriptive commit and pushes workspace changes
-* No state preservation overhead needed in automation environment
-
-**Key Benefits:**
-* Safe for multi-branch local development (e.g., working on feature branches)
-* No risk of losing uncommitted work
-* Automatic stash/restore for seamless integration
-* Only workspace pointer changes are pushed - your submodule work stays local until you explicitly commit
-
-**Example Scenario:**
-```
-BEFORE UPDATE:
-  project-a/      → on branch "feature-config" with 3 uncommitted files
-  project-b/      → on main (clean)
-
-RUN: .automations/update.sh
-
-AFTER UPDATE:
-  project-a/      → restored to "feature-config" with 3 files unstaged again ✓
-  project-b/      → updated to latest on main
-  
-Your work is intact!
-```
-
----
-
-## Managing Submodules
-
-### Adding a New Submodule
+### Adding a project
 
 ```bash
-chmod +x .automations/add-submodule.sh
-.automations/add-submodule.sh
+wsp add git@github.com:you/project.git
+wsp add git@github.com:you/project.git project --branch main --commit
 ```
 
-The script will:
+The CLI adds the submodule, sets `ignore = all`, sorts `.gitmodules`,
+regenerates the README tree and stages everything. `--commit` commits,
+`--push` commits and pushes.
 
-1. Prompt for the SSH URL
-2. Add submodule with `ignore = all` configuration
-3. Sort `.gitmodules` alphabetically
-4. Optionally commit and push changes
-
-**Manual method:**
+### Removing a project
 
 ```bash
-git submodule add --branch main <repo-url> <folder>
-git config -f .gitmodules submodule.<folder>.ignore all
-git add .gitmodules <folder>
-git commit -m "chore: add <folder> submodule"
-git push origin main
+wsp remove project            # refuses if the working tree is dirty
+wsp remove project --force    # discard local changes
+wsp remove project --commit
 ```
 
----
-
-### Normalizing .gitmodules
-
-`update.sh` already sorts `.gitmodules` and regenerates the README tree on every
-run, so a separate cleanup script is no longer needed. If you only want to sort
-the config without updating submodules:
+### Running something everywhere
 
 ```bash
-chmod +x .automations/update.sh
-.automations/update.sh --normalize-only
+wsp exec -- git status --short
+wsp exec --only nextcloud -- git log --oneline -3
+cd "$(wsp path nextcloud)"
 ```
 
-The config is rebuilt with ASCII/C-locale alphabetical sorting, consistent
-formatting (tabs, spacing), and all required fields (path, url, branch, ignore).
-
----
-
-### Removing a Submodule
+### Normalising `.gitmodules`
 
 ```bash
-chmod +x .automations/remove-submodule.sh
-.automations/remove-submodule.sh
+wsp update --normalize-only
 ```
 
-Or manually:
-
-```bash
-# Deinitialize submodule
-git submodule deinit -f <folder>
-
-# Remove from repository
-git rm <folder>
-
-# Remove metadata
-rm -rf .git/modules/<folder>
-
-# Edit .gitmodules manually to remove entry
-
-# Commit & push
-git commit -m "chore: remove <folder> submodule"
-git push origin main
-```
+Entries are rebuilt with ASCII/C-locale ordering, tabs, and the required
+`path`, `url`, `branch` and `ignore` fields. Unknown keys are preserved.
 
 ---
 
 ## Automated Nightly Updates
 
-GitHub Actions automatically runs every night at **02:00 UTC** to keep everything synchronized:
+GitHub Actions runs at **02:00 UTC**:
 
-* Updates all submodules to latest upstream commits
-* Detects and fixes orphaned submodule commits (safeguard against data corruption)
-* Commits changes with descriptive message (e.g., "chore: bump project-a, project-b to latest upstream")
-* Pushes to main branch
-* Generates summary in Actions workflow output
+* `.github/workflows/nightly-update.yml` calls `./bin/wsp update --ci`
+* Submodules are fast-forwarded, pointer bumps committed and pushed
+* `wsp status` is written to the workflow summary
 
-**No manual intervention needed** – your repositories stay in sync automatically.
-
-**Setup required:** 
-1. Push your workspace to GitHub
-2. Go to Settings → Secrets and variables → Actions
-3. Add `SSH_PRIVATE_KEY` secret with your GitHub SSH private key
-4. Workflow will run automatically
-
-**Manual trigger:** Go to Actions → Nightly Submodule Update → Run workflow
+Setup:
+1. Push the workspace to GitHub
+2. Settings → Secrets and variables → Actions → add `SSH_PRIVATE_KEY`
+3. Run it manually once from the Actions tab if you like
 
 ---
 
-## Automation Architecture
+## Architecture
 
-### Local Development Scripts (.automations/)
+* **`bin/wsp`** - the whole CLI: one file, Python 3.11+, no dependencies
+* **`.automations/*.sh`** - three-line shims (`wsp add`, `wsp sync`, ...) so old
+  habits and external scripts keep working
+* **`tests/test_wsp.py`** - 34 tests against real temporary git repositories,
+  no mocks, no network
+* **`completions/wsp.bash`** - bash completion for commands, submodules and flags
 
-All scripts use bash with strict error handling (`set -euo pipefail`) for reliability:
+Run the tests with:
 
-* **update.sh** – Unified normalization + dual-mode update engine (local-safe + CI-fast)
-* **bootstrap.sh** – Clone-time initialization
-* **add-submodule.sh** – Smart submodule addition with sorting
-* **remove-submodule.sh** – Complete submodule removal
-* **generate-tree.sh** – Shared tree generation with ASCII sorting
-* **convert-to-ssh.sh** – Convert all HTTPS remotes to SSH
-
-### GitHub Actions Workflow (.github/workflows/)
-
-* **nightly-update.yml** – Scheduled automation (02:00 UTC daily)
-  * Checks out repository with SSH credentials
-  * Runs update.sh in GitHub Actions mode (`$GITHUB_ACTIONS=true`)
-  * Generates workflow summary
-  * Automatically pushes updates
+```bash
+python3 -m unittest discover -s tests
+```
 
 ---
 
 ## Troubleshooting & Useful Commands
 
-### Useful Commands
+### Useful git commands
 
 ```bash
-# Check status of all submodules
 git submodule status --recursive
-
-# Run command in all submodules
 git submodule foreach '<command>'
-
-# Update specific submodule
 git submodule update --remote <folder>
-
-# View submodule configuration
 git config --file .gitmodules --list
 ```
 
-### Troubleshooting
+### `wsp doctor` says a pinned commit is missing
 
-**Submodule not updating?**
-
-```bash
-cd <submodule>
-git fetch origin main
-git pull origin main
-cd ..
-git add <submodule>
-git commit -m "manual update"
-git push
-```
-
-**Lost uncommitted changes after running update.sh?**
-
-Check your git stash:
-```bash
-git stash list
-git stash pop  # Restore most recent stash
-```
-
-The update script creates named stashes like `workspace-update-backup-<submodule>` for recovery.
-
-**Merge conflicts?**
+The workspace records a commit that no longer exists upstream (a force-push or
+a deleted branch). Fix the submodule by hand:
 
 ```bash
-git fetch origin main
-git pull origin main --rebase
-# Resolve conflicts if any
-git push origin main
+git -C <submodule> fetch origin main
+git -C <submodule> reset --hard origin/main
+wsp update --no-pull
 ```
 
-**GitHub Actions failing?**
+### Lost uncommitted changes after `wsp update`?
 
-* Verify `SSH_PRIVATE_KEY` secret is configured in repository settings
-* Ensure SSH key has access to all submodule repositories
-* Review Actions logs for specific error messages
-* Check that all submodule URLs use SSH format (`git@github.com:...`)
+```bash
+git -C <submodule> stash list
+git -C <submodule> stash pop
+```
+
+Stashes are named `wsp-update-backup-<submodule>`.
+
+### Merge conflicts in the workspace
+
+```bash
+git pull --rebase origin main
+# resolve, then
+wsp status
+```
+
+### GitHub Actions failing?
+
+* Is `SSH_PRIVATE_KEY` set in repository secrets?
+* Does the key have access to every submodule?
+* Are the URLs SSH (`git@github.com:...`)? Run `wsp convert-ssh`.
 
 ---
 
@@ -369,7 +332,7 @@ git push origin main
 # Suppress submodule status in git status
 git config status.submoduleSummary false
 
-# Ignore all submodule diffs
+# Ignore submodule diffs
 git config diff.ignoreSubmodules all
 ```
 
@@ -377,12 +340,12 @@ git config diff.ignoreSubmodules all
 
 ## Philosophy
 
-* **Atomic Onboarding** – One clone, infinite projects
-* **Clean Histories** – No noise from pointer drifts
-* **Low Friction** – Seamless submodule management
-* **Developer-First** – Automation that respects your work, never loses your data
-* **Learning Sandbox** – Central hub for experiments and demos
-* **Automated Maintenance** – GitHub Actions handles routine updates, local scripts stay flexible
+* **Atomic onboarding** - one clone, infinite projects
+* **Clean histories** - no noise from pointer drift
+* **Low friction** - one command instead of seven scripts
+* **Developer-first** - automation that respects your work
+* **Learning sandbox** - a central hub for experiments and demos
+* **Automated maintenance** - CI handles the routine, the CLI stays predictable
 
 ---
 

@@ -46,16 +46,15 @@ jobs:
           git config --global commit.gpgsign true
           git config --global gpg.format ssh
 
-      # Run nightly update script
-      - name: Run update script
+      # Run nightly update
+      - name: Run nightly update
         run: |
-          chmod +x .automations/update.sh
-          ./.automations/update.sh --ci
+          chmod +x bin/wsp
+          ./bin/wsp update --ci
 
       # Generate summary output
       - name: Summary
         if: always()
         run: |
           echo "## Nightly Update - $(date -u '+%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
-          echo "Update script executed" >> $GITHUB_STEP_SUMMARY
-          echo "Submodules are updated and committed/pushed by .automations/update.sh"
+          ./bin/wsp status >> $GITHUB_STEP_SUMMARY || true

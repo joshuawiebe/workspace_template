@@ -80,3 +80,6 @@ target/
 coverage/
 .coverage
 .nyc_output/
+
+# Agent memory / scratch
+.openhands/
