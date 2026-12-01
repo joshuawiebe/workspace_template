@@ -30,9 +30,14 @@ class Sandbox:
         self.addCleanup = None
         home = self.tmp / "home"
         home.mkdir()
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        os.symlink(CLI, bin_dir / "wsp")
+        os.symlink(CLI, bin_dir / "ws")
         self.env = {
             **os.environ,
             "HOME": str(home),
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
             "XDG_CONFIG_HOME": str(home / ".config"),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "Test",
@@ -281,13 +286,32 @@ class ShortcutTests(WspTestCase):
     def test_shell_init_defines_ws_and_is_valid_bash(self):
         result = self.wsp("shell-init")
         self.assertEqual(result.returncode, 0)
+        self.assertIn("wsp()", result.stdout)
         self.assertIn("ws()", result.stdout)
-        self.assertIn('cd "$_wsp_dir"', result.stdout)
-        self.assertIn('command wsp path "$1"', result.stdout)
+        self.assertIn("_wsp_jump", result.stdout)
         syntax = subprocess.run(
             ["bash", "-n"], input=result.stdout, text=True, capture_output=True, check=False
         )
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+    def test_shell_init_makes_wsp_and_ws_jump_identically(self):
+        self.box.add(self.ws)
+        for name in ("wsp", "ws"):
+            script = f'eval "$(wsp shell-init)"; cd "{self.ws}"; {name} proj; pwd'
+            result = subprocess.run(
+                ["bash", "-c", script], env=self.box.env, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(result.stdout.strip()), self.ws / "proj")
+
+            passthrough = subprocess.run(
+                ["bash", "-c", f'eval "$(wsp shell-init)"; cd "{self.ws}"; {name} status'],
+                env=self.box.env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(passthrough.returncode, 0, passthrough.stderr)
+            self.assertIn("NAME", passthrough.stdout)
 
     def test_status_can_be_scoped_to_one_submodule(self):
         self.box.add(self.ws, "alpha")

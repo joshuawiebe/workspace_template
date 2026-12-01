@@ -96,7 +96,7 @@ Shortcuts:
   wsp <folder> log    # any git command, run in that folder
   cd "\$(wsp cd <folder>)"
 
-Enable the \`ws <folder>\` jump shortcut:
+Enable the folder jump (\`wsp <folder>\` / \`ws <folder>\`):
   eval "\$(wsp shell-init)"        # add to ~/.bashrc or ~/.zshrc
   ./install.sh --shell-init        # or let this script append it
 

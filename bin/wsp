@@ -870,16 +870,18 @@ def cmd_cd(ws: Workspace, args) -> int:
     return 0
 
 
-SHELL_INIT = '''# wsp shell integration: `ws <folder>` jumps into that submodule.
+SHELL_INIT = '''# wsp shell integration: `wsp <folder>` and `ws <folder>` both jump into that submodule.
 # Add once to ~/.bashrc or ~/.zshrc:
 #   eval "$(wsp shell-init)"
-ws() {
+_wsp_jump() {
   if [ "$#" -eq 1 ] && [ "${1#-}" = "$1" ] && _wsp_dir=$(command wsp path "$1" 2>/dev/null); then
     cd "$_wsp_dir" || return 1
   else
     command wsp "$@"
   fi
 }
+wsp() { _wsp_jump "$@"; }
+ws() { _wsp_jump "$@"; }
 '''
 
 

@@ -13,7 +13,7 @@ wsp add URL     # add a project (ignore=all, .gitmodules sorted, README updated)
 wsp update      # fast-forward everything, commit the pointer bumps
 wsp doctor      # preflight checks; exit 1 when something is broken
 
-wsp homelab             # status card for one folder
+wsp homelab             # status card, or jump once shell-init is loaded
 wsp homelab log -5      # any git command, run inside that folder
 ws homelab              # jump into it (after: eval "$(wsp shell-init)")
 ```
@@ -59,7 +59,7 @@ Prefer no install step? `./bin/wsp` works in place, and every command accepts
 | `wsp list [--urls\|--paths\|--json]` | Names, URLs or absolute paths |
 | `wsp show <name> [git args...]` | Status card for one submodule, or run git there (same as `wsp <name>`) |
 | `wsp cd <name>` | Print a path: `cd "$(wsp cd NAME)"` |
-| `wsp shell-init` | Print the `ws <folder>` shell function for `eval` |
+| `wsp shell-init` | Print the `wsp`/`ws` folder-jump shell functions for `eval` |
 | `wsp add <url> [path]` | Add a submodule. `--branch main`, `--commit`, `--push`, `--sign`, `-m MSG`. Prompts for the URL when omitted |
 | `wsp remove <name>` | Deinit, `git rm`, drop `.git/modules` cache and the folder. `--force` discards local changes |
 | `wsp update [name...]` | Fast-forward each submodule, stage the pointer bumps, commit and push. `--no-pull`, `--no-push`, `--no-stash`, `--normalize-only`, `--ci` |
@@ -89,15 +89,18 @@ wsp home                    # unique prefix, resolved for you
 Commands win over folders, so a submodule named `status` is still reachable as
 `wsp show status`.
 
-To actually change directory, install the shell function:
+A program cannot change its parent shell's directory, so the jump needs a tiny
+shell function. With it loaded, `wsp <folder>` and `ws <folder>` behave the same:
 
 ```bash
 eval "$(wsp shell-init)"     # add to ~/.bashrc or ~/.zshrc
-ws homelab                   # cd into the submodule
+wsp homelab                  # cd into the submodule
+ws homelab                   # same thing, shorter
 ws status                    # everything else passes through to wsp
 ```
 
-`./install.sh --shell-init` appends that line for you.
+Without shell integration, `wsp homelab` prints the status card instead.
+`./install.sh --shell-init` appends the eval line for you.
 
 ### What `wsp update` does, exactly
 
@@ -269,7 +272,7 @@ Setup:
 * **`bin/wsp`** - the whole CLI: one file, Python 3.11+, no dependencies
 * **`.automations/*.sh`** - three-line shims (`wsp add`, `wsp sync`, ...) so old
   habits and external scripts keep working
-* **`tests/test_wsp.py`** - 36 tests against real temporary git repositories,
+* **`tests/test_wsp.py`** - 37 tests against real temporary git repositories,
   no mocks, no network
 * **`completions/wsp.bash`** - bash completion for commands, submodules and flags
 
