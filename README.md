@@ -41,7 +41,9 @@ ws homelab              # jump into it (after: eval "$(wsp shell-init)")
 `install.sh` links `wsp` (and `ws`) into `/usr/local/bin`, installs bash
 completion, and `--setup` runs `wsp init --customize`, which fills in the clone
 URL, the SSH key e-mail and, outside a template repo, removes this template
-section. `--shell-init` adds the `ws <folder>` jump shortcut to your shell rc.
+section. Run inside the template repository itself it leaves the README untouched,
+so the placeholders stay intact for the next user. `--shell-init` adds the
+`ws <folder>` jump shortcut to your shell rc.
 <!-- TEMPLATE_END -->
 
 Prefer no install step? `./bin/wsp` works in place, and every command accepts
@@ -267,7 +269,7 @@ Setup:
 * **`bin/wsp`** - the whole CLI: one file, Python 3.11+, no dependencies
 * **`.automations/*.sh`** - three-line shims (`wsp add`, `wsp sync`, ...) so old
   habits and external scripts keep working
-* **`tests/test_wsp.py`** - 34 tests against real temporary git repositories,
+* **`tests/test_wsp.py`** - 36 tests against real temporary git repositories,
   no mocks, no network
 * **`completions/wsp.bash`** - bash completion for commands, submodules and flags
 

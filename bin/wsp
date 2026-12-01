@@ -943,8 +943,12 @@ def customize_readme(ws: Workspace) -> None:
     path = ws.root / README
     if not path.is_file():
         return
-    text = path.read_text()
     origin = ws.out("remote", "get-url", "origin")
+    if origin and "template" in origin.lower():
+        info(f"{README} left untouched: origin looks like the template repository")
+        return
+
+    text = path.read_text()
     email = ws.out("config", "user.email")
     changed = False
 

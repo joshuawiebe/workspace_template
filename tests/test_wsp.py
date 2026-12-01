@@ -331,6 +331,51 @@ class TreeTests(WspTestCase):
         self.assertIn("Trailing prose stays put.", text)
 
 
+CUSTOMIZE_README = """# Workspace <!-- TEMPLATE_START -->Template<!-- TEMPLATE_END -->
+
+<!-- TEMPLATE_START -->
+template text that should disappear
+<!-- TEMPLATE_END -->
+
+<!-- CLONE_URL_START -->git clone --recursive <your-workspace-url><!-- CLONE_URL_END -->
+
+ssh-keygen -t ed25519 -C "your-email@example.com"
+
+git@github.com:username/repo.git
+https://github.com/username/repo.git
+
+```filetree
+workspace/
+└─ README.md               # this file
+```
+"""
+
+
+class CustomizeTests(WspTestCase):
+    def prepare(self, origin: str) -> None:
+        (self.ws / "README.md").write_text(CUSTOMIZE_README)
+        self.box.git("remote", "add", "origin", origin, cwd=self.ws)
+
+    def test_customize_fills_placeholders_in_a_real_repo(self):
+        self.prepare("git@github.com:me/myrepo.git")
+        result = self.wsp("init", "--customize")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        text = (self.ws / "README.md").read_text()
+        self.assertIn("git clone --recursive git@github.com:me/myrepo.git", text)
+        self.assertIn('ssh-keygen -t ed25519 -C "test@example.com"', text)
+        self.assertIn("git@github.com:me/myrepo.git", text)
+        self.assertNotIn("template text", text)
+        self.assertNotIn("username/repo", text)
+
+    def test_customize_leaves_the_template_repo_alone(self):
+        self.prepare("git@github.com:me/workspace_template.git")
+        result = self.wsp("init", "--customize")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        text = (self.ws / "README.md").read_text()
+        self.assertIn("template text", text)
+        self.assertIn("<your-workspace-url>", text)
+
+
 class DoctorTests(WspTestCase):
     def test_doctor_is_clean_on_a_healthy_workspace(self):
         self.box.add(self.ws)
