@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "bin" / "wsp"
+ROOT = CLI.parents[1]
 
 README = """# Workspace
 
@@ -33,7 +34,6 @@ class Sandbox:
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         os.symlink(CLI, bin_dir / "wsp")
-        os.symlink(CLI, bin_dir / "ws")
         self.env = {
             **os.environ,
             "HOME": str(home),
@@ -63,8 +63,11 @@ class Sandbox:
         )
 
     def run(self, *args: str, cwd: Path) -> subprocess.CompletedProcess:
+        return self.run_path(CLI, *args, cwd=cwd)
+
+    def run_path(self, cli: Path, *args: str, cwd: Path) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(CLI), "--root", str(cwd), *args],
+            [sys.executable, str(cli), "--root", str(cwd), *args],
             cwd=str(cwd),
             env=self.env,
             check=False,
@@ -93,6 +96,9 @@ class Sandbox:
         self.git("config", "protocol.file.allow", "always", cwd=path)
         (path / "bin").mkdir()
         shutil.copy2(CLI, path / "bin" / "wsp")
+        shutil.copy2(ROOT / "install.sh", path / "install.sh")
+        (path / "completions").mkdir()
+        shutil.copy2(ROOT / "completions" / "wsp.bash", path / "completions" / "wsp.bash")
         (path / ".gitmodules").write_text("")
         (path / "README.md").write_text(README)
         (path / ".gitignore").write_text("__pycache__/\n")
@@ -283,35 +289,43 @@ class ShortcutTests(WspTestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(Path(result.stdout.strip()), self.ws / "proj")
 
-    def test_shell_init_defines_ws_and_is_valid_bash(self):
+    def test_shell_init_defines_wsp_and_is_valid_bash(self):
         result = self.wsp("shell-init")
         self.assertEqual(result.returncode, 0)
         self.assertIn("wsp()", result.stdout)
-        self.assertIn("ws()", result.stdout)
         self.assertIn("_wsp_jump", result.stdout)
+        self.assertNotIn("ws()", result.stdout)
         syntax = subprocess.run(
             ["bash", "-n"], input=result.stdout, text=True, capture_output=True, check=False
         )
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
-    def test_shell_init_makes_wsp_and_ws_jump_identically(self):
+    def test_shell_init_makes_wsp_jump_and_pass_through(self):
         self.box.add(self.ws)
-        for name in ("wsp", "ws"):
-            script = f'eval "$(wsp shell-init)"; cd "{self.ws}"; {name} proj; pwd'
-            result = subprocess.run(
-                ["bash", "-c", script], env=self.box.env, capture_output=True, text=True
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(Path(result.stdout.strip()), self.ws / "proj")
+        script = f'eval "$(wsp shell-init)"; cd "{self.ws}"; wsp proj; pwd'
+        result = subprocess.run(
+            ["bash", "-c", script], env=self.box.env, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout.strip()), self.ws / "proj")
 
+        for command in ("status", "status proj", "proj log --oneline -1"):
             passthrough = subprocess.run(
-                ["bash", "-c", f'eval "$(wsp shell-init)"; cd "{self.ws}"; {name} status'],
+                ["bash", "-c", f'eval "$(wsp shell-init)"; cd "{self.ws}"; wsp {command}'],
                 env=self.box.env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(passthrough.returncode, 0, passthrough.stderr)
-            self.assertIn("NAME", passthrough.stdout)
+            self.assertTrue(passthrough.stdout.strip())
+
+    def test_status_with_one_name_shows_a_card(self):
+        self.box.add(self.ws)
+        result = self.wsp("status", "proj")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("branch", result.stdout)
+        self.assertIn("url", result.stdout)
+        self.assertIn(str(self.ws / "proj"), result.stdout)
 
     def test_status_can_be_scoped_to_one_submodule(self):
         self.box.add(self.ws, "alpha")
@@ -398,6 +412,137 @@ class CustomizeTests(WspTestCase):
         text = (self.ws / "README.md").read_text()
         self.assertIn("template text", text)
         self.assertIn("<your-workspace-url>", text)
+
+
+class UpgradeTests(WspTestCase):
+    def make_repo(self, name: str) -> Path:
+        path = self.box.tmp / name
+        path.mkdir()
+        self.box.git("init", "-b", "main", cwd=path)
+        self.box.git("config", "user.name", "Test", cwd=path)
+        self.box.git("config", "user.email", "test@example.com", cwd=path)
+        return path
+
+    def upstream(self, version: str = "9.9.9", marker: str = "new upstream", tag: str | None = None) -> Path:
+        path = self.make_repo("upstream")
+        (path / "bin").mkdir()
+        (path / "bin" / "wsp").write_text(
+            CLI.read_text().replace('VERSION = "1.0.0"', f'VERSION = "{version}"', 1)
+        )
+        (path / "install.sh").write_text(f"#!/usr/bin/env bash\n# {marker}\n")
+        (path / "completions").mkdir()
+        (path / "completions" / "wsp.bash").write_text(f"# {marker}\n")
+        self.box.git("add", "-A", cwd=path)
+        self.box.git("commit", "-m", marker, cwd=path)
+        if tag:
+            self.box.git("tag", "-a", tag, "-m", tag, cwd=path)
+        return path
+
+    def upstream_copy(self) -> Path:
+        path = self.make_repo("upstream-copy")
+        (path / "bin").mkdir()
+        shutil.copy2(self.ws / "bin" / "wsp", path / "bin" / "wsp")
+        shutil.copy2(self.ws / "install.sh", path / "install.sh")
+        (path / "completions").mkdir()
+        shutil.copy2(self.ws / "completions" / "wsp.bash", path / "completions" / "wsp.bash")
+        self.box.git("add", "-A", cwd=path)
+        self.box.git("commit", "-m", "v1", cwd=path)
+        self.box.git("tag", "-a", "v1.0.0", "-m", "v1.0.0", cwd=path)
+        (path / "install.sh").write_text("#!/usr/bin/env bash\n# newer\n")
+        (path / "bin" / "wsp").write_text(
+            (path / "bin" / "wsp").read_text().replace('VERSION = "1.0.0"', 'VERSION = "1.1.0"', 1)
+        )
+        self.box.git("add", "-A", cwd=path)
+        self.box.git("commit", "-m", "v1.1", cwd=path)
+        return path
+
+    def seed(self) -> None:
+        result = self.wsp("init")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue((self.ws / ".wsp-upstream.json").is_file())
+
+    def test_check_reports_an_available_update(self):
+        upstream = self.upstream()
+        self.seed()
+        result = self.wsp("upgrade", "--check", "--source", str(upstream))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("9.9.9", result.stdout)
+
+    def test_check_is_zero_when_current(self):
+        upstream = self.upstream(version="1.0.0")
+        self.seed()
+        result = self.wsp("upgrade", "--check", "--source", str(upstream))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("up to date", result.stdout)
+
+    def test_older_upstream_is_ignored(self):
+        upstream = self.upstream(version="0.9.0")
+        self.seed()
+        before = (self.ws / "bin" / "wsp").read_text()
+        result = self.wsp("upgrade", "--source", str(upstream))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("already up to date", result.stdout)
+        self.assertEqual(before, (self.ws / "bin" / "wsp").read_text())
+
+    def test_upgrade_replaces_unmodified_managed_files(self):
+        upstream = self.upstream()
+        self.seed()
+        result = self.wsp("upgrade", "--source", str(upstream))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('VERSION = "9.9.9"', (self.ws / "bin" / "wsp").read_text())
+        self.assertIn("new upstream", (self.ws / "install.sh").read_text())
+        manifest = json.loads((self.ws / ".wsp-upstream.json").read_text())
+        self.assertEqual(manifest["version"], "9.9.9")
+
+    def test_upgrade_keeps_local_edits_and_writes_wsp_new(self):
+        upstream = self.upstream()
+        self.seed()
+        (self.ws / "install.sh").write_text("#!/usr/bin/env bash\n# my local change\n")
+        result = self.wsp("upgrade", "--source", str(upstream))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("my local change", (self.ws / "install.sh").read_text())
+        self.assertTrue((self.ws / "install.sh.wsp-new").is_file())
+        self.assertIn("kept local", result.stderr)
+
+    def test_upgrade_force_overwrites_with_a_backup(self):
+        upstream = self.upstream()
+        self.seed()
+        (self.ws / "install.sh").write_text("#!/usr/bin/env bash\n# my local change\n")
+        result = self.wsp("upgrade", "--source", str(upstream), "--force")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("new upstream", (self.ws / "install.sh").read_text())
+        backups = list((self.ws / ".wsp-backup").rglob("install.sh"))
+        self.assertEqual(len(backups), 1)
+        self.assertIn("my local change", backups[0].read_text())
+
+    def test_upgrade_dry_run_changes_nothing(self):
+        upstream = self.upstream()
+        self.seed()
+        before = (self.ws / "bin" / "wsp").read_text()
+        result = self.wsp("upgrade", "--source", str(upstream), "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("update", result.stdout)
+        self.assertEqual(before, (self.ws / "bin" / "wsp").read_text())
+
+    def test_upgrade_without_manifest_uses_the_release_tag_as_baseline(self):
+        upstream = self.upstream_copy()
+        result = self.wsp("upgrade", "--source", str(upstream))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('VERSION = "1.1.0"', (self.ws / "bin" / "wsp").read_text())
+        self.assertIn("newer", (self.ws / "install.sh").read_text())
+
+    def test_upgraded_cli_reports_the_new_version(self):
+        upstream = self.upstream()
+        self.seed()
+        result = self.wsp("upgrade", "--source", str(upstream))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        upgraded = self.box.run_path(self.ws / "bin" / "wsp", "--version", cwd=self.ws)
+        self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+        self.assertIn("9.9.9", upgraded.stdout)
+        check = self.box.run_path(
+            self.ws / "bin" / "wsp", "upgrade", "--check", "--source", str(upstream), cwd=self.ws
+        )
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
 
 class DoctorTests(WspTestCase):
