@@ -1,0 +1,1561 @@
+#!/usr/bin/env python3
+"""wsp - manage a git-submodule workspace from one command.
+
+Single-file CLI, standard library only, Python 3.11+.
+
+    wsp status            every submodule: branch, head, dirty, ahead/behind
+    wsp add URL           add a submodule (ignore=all, .gitmodules sorted, README tree)
+    wsp update            fast-forward each submodule, commit the pointer bumps
+    wsp sync              initialise and check out the configured branches
+    wsp doctor            preflight checks; exit 1 when anything is broken
+    wsp tree --check      fail when the README file tree is stale
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+VERSION = "1.0.0"
+GITMODULES = ".gitmodules"
+README = "README.md"
+TREE_FENCE = "```filetree"
+DEFAULT_BRANCH = "main"
+STASH_PREFIX = "wsp-update-backup"
+UPSTREAM = "https://github.com/joshuawiebe/workspace_template"
+MANIFEST = ".wsp-upstream.json"
+MANAGED = ("bin/wsp", "install.sh", "completions/wsp.bash")
+
+PROGRAM = "wsp"
+QUIET = False
+
+
+class WspError(RuntimeError):
+    """Fatal, user-facing error."""
+
+
+# --------------------------------------------------------------------------- io
+
+
+class Result:
+    __slots__ = ("code", "out", "err")
+
+    def __init__(self, code: int, out: str = "", err: str = "") -> None:
+        self.code = code
+        self.out = out
+        self.err = err
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
+
+
+class Shell:
+    """Runs commands, or prints them when dry_run is set."""
+
+    def __init__(self, dry_run: bool = False, verbose: bool = False) -> None:
+        self.dry_run = dry_run
+        self.verbose = verbose
+
+    def run(self, args, cwd: Path | None = None, check: bool = True) -> Result:
+        printable = " ".join(args)
+        if self.dry_run:
+            print(f"  $ {printable}")
+            return Result(0)
+        if self.verbose:
+            print(f"  $ {printable}")
+        try:
+            proc = subprocess.run(
+                args,
+                cwd=str(cwd) if cwd else None,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            raise WspError(f"command not found: {args[0]}") from None
+        result = Result(proc.returncode, proc.stdout or "", proc.stderr or "")
+        if check and not result.ok:
+            detail = (result.err or result.out).strip().splitlines()
+            hint = detail[-1] if detail else f"exit {result.code}"
+            raise WspError(f"`{printable}` failed: {hint}")
+        return result
+
+
+def use_color(stream) -> bool:
+    return bool(getattr(stream, "isatty", lambda: False)()) and "NO_COLOR" not in os.environ
+
+
+def paint(text: str, code: str, stream=sys.stdout) -> str:
+    return f"\033[{code}m{text}\033[0m" if use_color(stream) else text
+
+
+def info(message: str) -> None:
+    if QUIET:
+        return
+    print(f"{paint('::', '34')} {message}")
+
+
+def success(message: str) -> None:
+    if QUIET:
+        return
+    print(f"{paint('ok', '32')} {message}")
+
+
+def warn(message: str) -> None:
+    print(f"{paint('!!', '33')} {message}", file=sys.stderr)
+
+
+def fail(message: str) -> None:
+    print(f"{paint('xx', '31')} {message}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------- discovery
+
+
+def looks_like_root(path: Path) -> bool:
+    if not (path / ".git").exists():
+        return False
+    return (path / "bin" / PROGRAM).is_file() or (path / GITMODULES).is_file()
+
+
+def find_root(explicit: str | None = None) -> Path:
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit).expanduser())
+    env_root = os.environ.get("WSP_ROOT")
+    if env_root:
+        candidates.append(Path(env_root).expanduser())
+    here = Path.cwd()
+    candidates.extend([here, *here.parents])
+    script = Path(__file__).resolve()
+    candidates.extend([script.parent, *script.parents])
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if looks_like_root(resolved):
+            return resolved
+    raise WspError(
+        "could not find a workspace (no .git + .gitmodules here); pass --root or set WSP_ROOT"
+    )
+
+
+# ---------------------------------------------------------------------- submodules
+
+
+@dataclass
+class Sub:
+    name: str
+    path: str
+    url: str = ""
+    branch: str = DEFAULT_BRANCH
+    ignore: str = "all"
+    extra: dict = field(default_factory=dict)
+
+
+def parse_gitmodules(text: str) -> list[Sub]:
+    """Parse .gitmodules text into Sub objects, preserving unknown keys."""
+    sections: list[tuple[str, dict]] = []
+    current: dict | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        header = re.match(r'^\[submodule\s+"(.+)"\]$', line)
+        if header:
+            current = {}
+            sections.append((header.group(1), current))
+            continue
+        if line.startswith("[") or current is None:
+            continue
+        key, sep, value = line.partition("=")
+        if sep:
+            current[key.strip()] = value.strip()
+
+    subs = []
+    for name, values in sections:
+        path = values.pop("path", "") or name
+        subs.append(
+            Sub(
+                name=name,
+                path=path,
+                url=values.pop("url", ""),
+                branch=values.pop("branch", DEFAULT_BRANCH),
+                ignore=values.pop("ignore", "all"),
+                extra=values,
+            )
+        )
+    subs.sort(key=lambda sub: sub.path)
+    return subs
+
+
+def render_gitmodules(subs: list[Sub]) -> str:
+    blocks = []
+    for sub in sorted(subs, key=lambda item: item.path):
+        lines = [f'[submodule "{sub.path}"]']
+        lines.append(f"\tpath = {sub.path}")
+        lines.append(f"\turl = {sub.url}")
+        lines.append(f"\tbranch = {sub.branch}")
+        lines.append(f"\tignore = {sub.ignore}")
+        for key in sorted(sub.extra):
+            lines.append(f"\t{key} = {sub.extra[key]}")
+        blocks.append("\n".join(lines))
+    return "\n".join(blocks) + ("\n" if blocks else "")
+
+
+# ---------------------------------------------------------------------- workspace
+
+
+class Workspace:
+    def __init__(self, root: Path, verbose: bool = False, dry_run: bool = False) -> None:
+        self.root = root
+        self.sh = Shell(verbose=verbose)  # reads: never dry-run
+        self.mut = Shell(dry_run=dry_run, verbose=verbose)  # writes: respect --dry-run
+        self.dry_run = dry_run
+
+    # -- git ---------------------------------------------------------------
+    def git(self, *args: str, cwd: Path | None = None, check: bool = True) -> Result:
+        return self.sh.run(["git", *args], cwd=cwd or self.root, check=check)
+
+    def write(self, *args: str, cwd: Path | None = None, check: bool = True) -> Result:
+        return self.mut.run(["git", *args], cwd=cwd or self.root, check=check)
+
+    def out(self, *args: str, cwd: Path | None = None) -> str:
+        return self.git(*args, cwd=cwd, check=False).out.strip()
+
+    # -- config ------------------------------------------------------------
+    def gitmodules_path(self) -> Path:
+        return self.root / GITMODULES
+
+    def submodules(self) -> list[Sub]:
+        path = self.gitmodules_path()
+        if not path.is_file():
+            return []
+        return parse_gitmodules(path.read_text())
+
+    def find(self, name: str) -> Sub:
+        subs = self.submodules()
+        for sub in subs:
+            if name in (sub.path, sub.name):
+                return sub
+        for sub in subs:
+            if Path(sub.path).name == name:
+                return sub
+        prefix = [sub for sub in subs if sub.path.startswith(name) or Path(sub.path).name.startswith(name)]
+        if len(prefix) == 1:
+            return prefix[0]
+        if len(prefix) > 1:
+            options = ", ".join(sub.path for sub in prefix)
+            raise WspError(f"ambiguous submodule: {name} (matches: {options})")
+        known = ", ".join(sub.path for sub in subs) or "none"
+        raise WspError(f"unknown submodule: {name} (known: {known})")
+
+    def normalize(self) -> bool:
+        """Rewrite .gitmodules in canonical form. Returns True when it changed."""
+        path = self.gitmodules_path()
+        subs = self.submodules()
+        if not subs:
+            return False
+        new_text = render_gitmodules(subs)
+        old_text = path.read_text() if path.is_file() else ""
+        if new_text == old_text:
+            return False
+        if self.dry_run:
+            print(f"  would rewrite {GITMODULES} ({len(subs)} entries, sorted)")
+            return True
+        path.write_text(new_text)
+        return True
+
+    # -- state -------------------------------------------------------------
+    def pinned(self, sub: Sub) -> str:
+        out = self.out("ls-tree", "HEAD", "--", sub.path)
+        parts = out.split()
+        return parts[2] if len(parts) >= 3 and parts[1] == "commit" else ""
+
+    def inspect(self, sub: Sub) -> dict:
+        record = {
+            "name": sub.path,
+            "path": sub.path,
+            "url": sub.url,
+            "branch": sub.branch,
+            "state": "clean",
+            "head": "",
+            "current_branch": "",
+            "dirty": 0,
+            "ahead": None,
+            "behind": None,
+            "drift": False,
+            "pinned": self.pinned(sub),
+        }
+        path = self.root / sub.path
+        if not path.exists():
+            record["state"] = "missing"
+            return record
+        if not (path / ".git").exists():
+            record["state"] = "uninitialized"
+            return record
+
+        record["head"] = self.out("rev-parse", "HEAD", cwd=path)
+        record["current_branch"] = self.out("rev-parse", "--abbrev-ref", "HEAD", cwd=path)
+        porcelain = self.out("status", "--porcelain", cwd=path)
+        record["dirty"] = len([line for line in porcelain.splitlines() if line.strip()])
+        if record["head"] and record["pinned"] and record["head"] != record["pinned"]:
+            record["drift"] = True
+
+        upstream = f"origin/{sub.branch}"
+        if self.git("rev-parse", "--verify", "--quiet", upstream, cwd=path, check=False).ok:
+            counts = self.out("rev-list", "--left-right", "--count", f"HEAD...{upstream}", cwd=path)
+            parts = counts.split()
+            if len(parts) == 2:
+                record["ahead"], record["behind"] = int(parts[0]), int(parts[1])
+
+        if record["dirty"]:
+            record["state"] = "dirty"
+        elif record["drift"]:
+            record["state"] = "drift"
+        elif record["current_branch"] not in (sub.branch, "HEAD"):
+            record["state"] = f"branch:{record['current_branch']}"
+        elif record["behind"]:
+            record["state"] = "behind"
+        return record
+
+    def all_records(self) -> list[dict]:
+        return [self.inspect(sub) for sub in self.submodules()]
+
+
+# --------------------------------------------------------------------------- tree
+
+FIXED_DIRS = [
+    (
+        ".github/",
+        "hidden github automation scripts",
+        [
+            (
+                "workflows/",
+                "all workflows for github automations",
+                [("nightly-update.yml", "automated nightly updates at 02:00 UTC")],
+            )
+        ],
+    ),
+    (
+        "bin/",
+        "the wsp CLI (one file, stdlib only)",
+        [("wsp", "status, add, update, sync, doctor, tree, upgrade")],
+    ),
+    ("completions/", "shell completion", [("wsp.bash", "bash completion")]),
+]
+
+ROOT_FILES = [
+    (".gitignore", "root ignores"),
+    (GITMODULES, "defines all submodules (ignore = all)"),
+    ("LICENSE", "MIT"),
+    ("install.sh", "link wsp into PATH, install completion"),
+    (README, "this file"),
+]
+
+
+@dataclass
+class Node:
+    label: str
+    comment: str = ""
+    children: list["Node"] = field(default_factory=list)
+
+
+def fixed_node(spec) -> Node:
+    label, comment = spec[0], spec[1]
+    children = spec[2] if len(spec) > 2 else []
+    return Node(label, comment, [fixed_node(child) for child in children])
+
+
+def build_tree(subs: list[Sub]) -> list[Node]:
+    nodes = [fixed_node(spec) for spec in FIXED_DIRS]
+
+    groups: dict[str, list[Sub]] = {}
+    top: list[Sub] = []
+    for sub in sorted(subs, key=lambda item: item.path):
+        if "/" in sub.path:
+            parent, _, _ = sub.path.partition("/")
+            groups.setdefault(parent, []).append(sub)
+        else:
+            top.append(sub)
+    for sub in top:
+        nodes.append(Node(f"{sub.path}/", f"submodule -> {sub.url}"))
+    for parent in sorted(groups):
+        children = [
+            Node(f"{sub.path.split('/', 1)[1]}/", f"submodule -> {sub.url}") for sub in groups[parent]
+        ]
+        nodes.append(Node(f"{parent}/", "nested submodules", children))
+
+    nodes.extend(Node(label, comment) for label, comment in ROOT_FILES)
+    return nodes
+
+
+def render_nodes(nodes: list[Node], prefix: str = "") -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for index, node in enumerate(nodes):
+        last = index == len(nodes) - 1
+        rows.append((f"{prefix}{'└─' if last else '├─'} {node.label}", node.comment))
+        rows.extend(render_nodes(node.children, prefix + ("   " if last else "│  ")))
+    return rows
+
+
+def render_tree(subs: list[Sub]) -> str:
+    rows = render_nodes(build_tree(subs))
+    width = max((len(label) for label, _ in rows), default=0) + 2
+    lines = [TREE_FENCE, "workspace/"]
+    for label, comment in rows:
+        lines.append(f"{label}{' ' * (width - len(label))}# {comment}".rstrip())
+    lines.append("```")
+    return "\n".join(lines)
+
+
+def find_tree_block(lines: list[str]) -> tuple[int, int] | None:
+    for start, line in enumerate(lines):
+        if line.strip() == TREE_FENCE:
+            for end in range(start + 1, len(lines)):
+                if lines[end].strip().startswith("```"):
+                    return start, end
+    return None
+
+
+def update_readme_tree(ws: Workspace, check: bool = False, show_diff: bool = True) -> bool:
+    """Rewrite the README filetree block. Returns True when the file changed."""
+    path = ws.root / README
+    if not path.is_file():
+        raise WspError(f"{README} not found in {ws.root}")
+    lines = path.read_text().splitlines()
+    block = find_tree_block(lines)
+    if block is None:
+        raise WspError(f"no {TREE_FENCE} block in {README}")
+    start, end = block
+    new_block = render_tree(ws.submodules()).splitlines()
+    if lines[start : end + 1] == new_block:
+        return False
+    if check:
+        if show_diff:
+            import difflib
+
+            diff = difflib.unified_diff(
+                lines[start : end + 1],
+                new_block,
+                fromfile=f"{README} (current)",
+                tofile=f"{README} (expected)",
+                lineterm="",
+            )
+            print("\n".join(diff), file=sys.stderr)
+        raise WspError("README file tree is stale; run `wsp tree`")
+    if ws.dry_run:
+        print(f"  would update the {TREE_FENCE} block in {README}")
+        return True
+    path.write_text("\n".join([*lines[:start], *new_block, *lines[end + 1 :]]) + "\n")
+    return True
+
+
+# ------------------------------------------------------------------------- commit
+
+
+def current_branch(ws: Workspace) -> str:
+    branch = ws.out("rev-parse", "--abbrev-ref", "HEAD")
+    if not branch or branch == "HEAD":
+        raise WspError("workspace is on a detached HEAD; check out a branch first")
+    return branch
+
+
+def commit_message(files: list[str], subs: list[Sub]) -> str:
+    sub_paths = {sub.path for sub in subs}
+    if files and set(files) <= sub_paths:
+        return f"chore: bump {', '.join(files)} to latest upstream"
+    if files == [README]:
+        return "docs: update file tree in README"
+    if files == [GITMODULES]:
+        return "chore: normalize .gitmodules"
+    return f"chore: update {', '.join(files)}"
+
+
+def staged_files(ws: Workspace) -> list[str]:
+    out = ws.out("diff", "--cached", "--name-only", "--ignore-submodules=none")
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def commit_staged(ws: Workspace, message: str, sign: bool = False) -> bool:
+    files = staged_files(ws)
+    if not files:
+        return False
+    if ws.dry_run:
+        print(f"  would commit: {message}")
+        return True
+    args = ["commit", "-m", message]
+    if sign:
+        args.insert(1, "-S")
+    ws.write(*args)
+    success(f"committed: {message}")
+    return True
+
+
+# ----------------------------------------------------------------------- commands
+
+
+def cmd_status(ws: Workspace, args) -> int:
+    if getattr(args, "names", None) and len(args.names) == 1 and not args.json:
+        return show_submodule(ws, args.names[0], [])
+    records = ws.all_records()
+    if getattr(args, "names", None):
+        wanted = {ws.find(name).path for name in args.names}
+        records = [record for record in records if record["path"] in wanted]
+    if args.json:
+        print(json.dumps({"submodules": records, "count": len(records)}, indent=2))
+        return 0
+    if not records:
+        info("no submodules yet - add one with `wsp add <url>`")
+        return 0
+
+    headers = ["NAME", "BRANCH", "HEAD", "STATE", "AHEAD/BEHIND", "PATH"]
+    rows = []
+    for record in records:
+        head = record["head"][:8] or "-"
+        if record["ahead"] is None and record["behind"] is None:
+            movement = "-"
+        else:
+            movement = f"{record['ahead']}/{record['behind']}"
+        rows.append(
+            [
+                record["name"],
+                record["current_branch"] or record["branch"],
+                head,
+                record["state"],
+                movement,
+                record["path"],
+            ]
+        )
+    widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
+    print("  ".join(headers[i].ljust(widths[i]) for i in range(len(headers))).rstrip())
+    for row in rows:
+        line = "  ".join(row[i].ljust(widths[i]) for i in range(len(headers))).rstrip()
+        print(paint(line, "33") if row[3] != "clean" else line)
+
+    dirty = sum(1 for record in records if record["dirty"])
+    behind = sum(1 for record in records if record["behind"])
+    uninit = sum(1 for record in records if record["state"] in ("uninitialized", "missing"))
+    summary = [f"{len(records)} submodule(s)"]
+    if dirty:
+        summary.append(f"{dirty} dirty")
+    if behind:
+        summary.append(f"{behind} behind")
+    if uninit:
+        summary.append(f"{uninit} not initialized")
+    print()
+    print(", ".join(summary))
+    return 0
+
+
+def cmd_list(ws: Workspace, args) -> int:
+    subs = ws.submodules()
+    if args.json:
+        print(
+            json.dumps(
+                [{"name": sub.path, "url": sub.url, "branch": sub.branch} for sub in subs], indent=2
+            )
+        )
+        return 0
+    for sub in subs:
+        if args.urls:
+            print(sub.url)
+        elif args.paths:
+            print(ws.root / sub.path)
+        else:
+            print(sub.path)
+    return 0
+
+
+def cmd_add(ws: Workspace, args) -> int:
+    url = args.url
+    if not url:
+        if not sys.stdin.isatty():
+            raise WspError("usage: wsp add <url> [path]")
+        url = input("SSH or HTTPS URL (git@github.com:user/repo.git): ").strip()
+    if not url:
+        raise WspError("no URL given")
+
+    default_path = re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+    path = (args.path or default_path).strip("/")
+    if not path:
+        raise WspError("could not derive a folder name; pass a path")
+
+    if (ws.root / path).exists():
+        raise WspError(f"folder already exists: {path}")
+    if any(sub.path == path for sub in ws.submodules()):
+        raise WspError(f"submodule already registered: {path}")
+
+    info(f"adding {path} -> {url} (branch {args.branch})")
+    ws.write("submodule", "add", "--branch", args.branch, url, path)
+    ws.write("config", "-f", GITMODULES, f"submodule.{path}.ignore", "all")
+    ws.normalize()
+    if update_readme_tree(ws):
+        success(f"updated the {README} file tree")
+    ws.write("add", "--", GITMODULES, README)
+    ws.write("add", "--force", "--", path)
+
+    if args.commit or args.push:
+        message = args.message or f"chore: add {path} submodule"
+        commit_staged(ws, message, sign=args.sign)
+        if args.push:
+            ws.write("push", "origin", current_branch(ws))
+            success("pushed to origin")
+    else:
+        info("staged; commit with `wsp add ... --commit` or `git commit`")
+    return 0
+
+
+def cmd_remove(ws: Workspace, args) -> int:
+    sub = ws.find(args.name)
+    path = ws.root / sub.path
+    dirty = ""
+    if (path / ".git").exists():
+        dirty = ws.out("status", "--porcelain", cwd=path)
+    if dirty and not args.force:
+        raise WspError(f"{sub.path} has uncommitted changes; re-run with --force to discard them")
+
+    info(f"removing {sub.path}")
+    if (path / ".git").exists():
+        ws.write("submodule", "deinit", "-f", "--", sub.path, check=False)
+    ws.write("rm", "-q", "-f", "--", sub.path, check=False)
+    cache = ws.root / ".git" / "modules" / sub.path
+    if cache.exists():
+        if ws.dry_run:
+            print(f"  would remove {cache}")
+        else:
+            shutil.rmtree(cache)
+    if path.exists():
+        if ws.dry_run:
+            print(f"  would remove {path}")
+        else:
+            shutil.rmtree(path)
+    if any(item.path == sub.path for item in ws.submodules()):
+        ws.write("config", "-f", GITMODULES, "--remove-section", f"submodule.{sub.path}", check=False)
+
+    ws.normalize()
+    if update_readme_tree(ws):
+        success(f"updated the {README} file tree")
+    ws.write("add", "--", GITMODULES, README)
+
+    if args.commit:
+        commit_staged(ws, args.message or f"chore: remove {sub.path} submodule", sign=args.sign)
+    else:
+        info("staged; commit with `wsp remove ... --commit` or `git commit`")
+    return 0
+
+
+def update_one(ws: Workspace, sub: Sub, stash: bool) -> tuple[str, str]:
+    """Fast-forward one submodule. Returns (status, detail)."""
+    path = ws.root / sub.path
+    if not (path / ".git").exists():
+        return "skipped", "not initialized (run `wsp sync`)"
+
+    branch = ws.out("rev-parse", "--abbrev-ref", "HEAD", cwd=path)
+    if branch in ("", "HEAD"):
+        return "skipped", "detached HEAD (run `wsp sync --checkout`)"
+    if branch != sub.branch:
+        ws.write("fetch", "origin", sub.branch, cwd=path, check=False)
+        return "skipped", f"on '{branch}', not '{sub.branch}'"
+
+    ws.write("fetch", "origin", sub.branch, cwd=path, check=False)
+    try:
+        count = int(ws.out("rev-list", "--count", f"HEAD..origin/{sub.branch}", cwd=path) or 0)
+    except ValueError:
+        count = 0
+
+    stashed = False
+    if ws.out("status", "--porcelain", cwd=path).strip():
+        if not stash:
+            return "skipped", "dirty working tree"
+        info(f"  {sub.path}: stashing local changes")
+        ws.write(
+            "stash", "push", "--include-untracked", "-m", f"{STASH_PREFIX}-{sub.path}", cwd=path, check=False
+        )
+        stashed = True
+
+    status = "up to date"
+    failed = False
+    if count:
+        result = ws.write("merge", "--ff-only", f"origin/{sub.branch}", cwd=path, check=False)
+        if ws.dry_run:
+            status = f"would fast-forward {count} commit(s)"
+        elif result.ok:
+            status = f"fast-forwarded {count} commit(s)"
+        else:
+            failed = True
+            status = "fast-forward failed"
+            detail = result.err.strip().splitlines()
+            warn(f"  {sub.path}: {detail[-1] if detail else 'merge failed'}")
+
+    if stashed:
+        restored = ws.write("stash", "pop", cwd=path, check=False)
+        if not restored.ok:
+            warn(f"  {sub.path}: stash pop failed - recover with `git -C {sub.path} stash pop`")
+
+    if failed:
+        return "failed", status
+    return ("updated" if count else "unchanged"), status
+
+
+def cmd_update(ws: Workspace, args) -> int:
+    subs = ws.submodules()
+    if not subs:
+        info("no submodules to update")
+        return 0
+    targets = [ws.find(name) for name in args.names] if args.names else subs
+
+    if ws.normalize():
+        success(f"normalized {GITMODULES}")
+    else:
+        info(f"{GITMODULES} already normalized")
+    if update_readme_tree(ws):
+        success(f"updated the {README} file tree")
+
+    if args.normalize_only:
+        ws.write("add", "--", GITMODULES, README)
+        if staged_files(ws):
+            commit_staged(ws, args.message or "chore: normalize .gitmodules and README", sign=args.sign)
+            if not args.no_push and not ws.dry_run:
+                ws.write("push", "origin", current_branch(ws))
+                success("pushed to origin")
+        return 0
+
+    if not args.no_pull:
+        pull = ws.write("pull", "--ff-only", check=False)
+        if not pull.ok and not ws.dry_run:
+            warn("workspace pull failed (local commits or no upstream) - continuing")
+
+    failures = 0
+    updated: list[Sub] = []
+    for sub in targets:
+        status, detail = update_one(ws, sub, stash=not (args.no_stash or args.ci))
+        marker = paint(status, "32" if status in ("updated", "unchanged") else "31")
+        print(f"  {sub.path:<28} {marker:<10} {detail}")
+        if status == "updated":
+            updated.append(sub)
+        elif status == "failed":
+            failures += 1
+
+    for sub in updated:
+        ws.write("add", "--force", "--", sub.path)
+    ws.write("add", "--", GITMODULES, README)
+
+    files = staged_files(ws)
+    if updated or files:
+        message = commit_message(files or [sub.path for sub in updated], subs)
+        if commit_staged(ws, message, sign=args.sign):
+            if args.no_push or ws.dry_run:
+                info("commit left local (--no-push)")
+            else:
+                ws.write("push", "origin", current_branch(ws))
+                success("pushed to origin")
+    else:
+        success("nothing to update")
+    return 1 if failures else 0
+
+
+def cmd_sync(ws: Workspace, args) -> int:
+    subs = ws.submodules()
+    info(f"syncing {len(subs)} submodule(s)")
+    ws.write("submodule", "sync", "--recursive")
+    ws.write("submodule", "update", "--init", "--recursive")
+
+    failures = 0
+    for sub in subs:
+        path = ws.root / sub.path
+        if not (path / ".git").exists():
+            warn(f"  {sub.path}: not initialized")
+            failures += 1
+            continue
+        if args.checkout:
+            branch = ws.out("rev-parse", "--abbrev-ref", "HEAD", cwd=path)
+            if branch != sub.branch:
+                if ws.out("status", "--porcelain", cwd=path).strip():
+                    warn(f"  {sub.path}: on '{branch}' with local changes - left alone")
+                    continue
+                ws.write("checkout", sub.branch, cwd=path)
+        if not args.no_pull:
+            pull = ws.write("pull", "--ff-only", "origin", sub.branch, cwd=path, check=False)
+            if not pull.ok and not ws.dry_run:
+                warn(f"  {sub.path}: pull failed (diverged or offline)")
+                failures += 1
+    success("submodules synced")
+    return 1 if failures else 0
+
+
+def cmd_tree(ws: Workspace, args) -> int:
+    changed = update_readme_tree(ws, check=args.check)
+    if args.check:
+        success(f"{README} file tree is current")
+        return 0
+    if changed:
+        success(f"updated the {README} file tree")
+        if not args.no_stage:
+            ws.write("add", "--", README)
+    else:
+        info(f"{README} file tree already current")
+    return 0
+
+
+def cmd_exec(ws: Workspace, args) -> int:
+    command = [part for part in args.command if part != "--"]
+    if not command:
+        raise WspError("usage: wsp exec -- <command>")
+    subs = [ws.find(name) for name in args.only] if args.only else ws.submodules()
+    failures = 0
+    for sub in subs:
+        path = ws.root / sub.path
+        print(paint(f"== {sub.path}", "36"))
+        if not (path / ".git").exists():
+            warn(f"  {sub.path}: not initialized")
+            failures += 1
+            continue
+        if ws.dry_run:
+            print(f"  $ {' '.join(command)}")
+            continue
+        proc = subprocess.run(command, cwd=str(path), check=False)
+        if proc.returncode:
+            failures += 1
+    return 1 if failures else 0
+
+
+def cmd_show(ws: Workspace, args) -> int:
+    return show_submodule(ws, args.name, args.git or [])
+
+
+def show_submodule(ws: Workspace, name: str, git_args: list[str]) -> int:
+    """`wsp <folder>`: a status card, or `wsp <folder> <git args>` run in that folder."""
+    sub = ws.find(name)
+    path = ws.root / sub.path
+    if git_args:
+        if ws.dry_run:
+            print(f"  $ git -C {sub.path} {' '.join(git_args)}")
+            return 0
+        return subprocess.run(["git", "-C", str(path), *git_args], check=False).returncode
+
+    record = ws.inspect(sub)
+    print(f"{paint(sub.path, '1;36')}  {path}")
+    if record["state"] in ("missing", "uninitialized"):
+        print(f"  state    {record['state']} - run `wsp sync`")
+        return 0
+    movement = "-" if record["ahead"] is None else f"+{record['ahead']} / -{record['behind']}"
+    print(f"  branch   {record['current_branch'] or sub.branch}")
+    print(f"  head     {record['head'][:8]}  ({movement} vs origin/{sub.branch})")
+    print(f"  state    {record['state']}")
+    print(f"  url      {sub.url}")
+    last = ws.out("log", "-1", "--format=%h %s (%cr)", cwd=path)
+    if last:
+        print(f"  last     {last}")
+    dirty = [line for line in ws.out("status", "--porcelain", cwd=path).splitlines() if line.strip()]
+    if dirty:
+        print(f"  changes  {len(dirty)} file(s)")
+        for line in dirty[:10]:
+            print(f"           {line}")
+        if len(dirty) > 10:
+            print(f"           ... {len(dirty) - 10} more")
+    print()
+    print(f"  cd {path}")
+    return 0
+
+
+def cmd_cd(ws: Workspace, args) -> int:
+    print(ws.root / ws.find(args.name).path)
+    return 0
+
+
+SHELL_INIT = '''# wsp shell integration: `wsp <folder>` jumps into that submodule.
+# Add once to ~/.bashrc or ~/.zshrc:
+#   eval "$(wsp shell-init)"
+_wsp_jump() {
+  if [ "$#" -eq 1 ] && [ "${1#-}" = "$1" ] && _wsp_dir=$(command wsp path "$1" 2>/dev/null); then
+    cd "$_wsp_dir" || return 1
+  else
+    command wsp "$@"
+  fi
+}
+wsp() { _wsp_jump "$@"; }
+'''
+
+
+def cmd_shell_init(args) -> int:
+    print(SHELL_INIT.rstrip())
+    return 0
+
+
+def cmd_path(ws: Workspace, args) -> int:
+    print(ws.root / ws.find(args.name).path)
+    return 0
+
+
+# ---------------------------------------------------------------------- upgrade
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    return sha256_bytes(path.read_bytes())
+
+
+def read_manifest(ws: Workspace) -> dict:
+    path = ws.root / MANIFEST
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_manifest(ws: Workspace, data: dict) -> None:
+    (ws.root / MANIFEST).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def seed_manifest(ws: Workspace) -> None:
+    """Record the current managed files so later upgrades can detect local edits."""
+    path = ws.root / MANIFEST
+    if path.is_file():
+        return
+    files = {rel: sha256_file(ws.root / rel) for rel in MANAGED if (ws.root / rel).is_file()}
+    write_manifest(ws, {"source": UPSTREAM, "ref": "main", "version": VERSION, "files": files})
+
+
+def version_key(value: str) -> tuple[int, ...]:
+    numbers = [int(part) for part in re.findall(r"\d+", value)[:3]]
+    return tuple(numbers) if numbers else (0,)
+
+
+def read_version(text: str) -> str:
+    match = re.search(r'^VERSION = "([^"]+)"', text, re.M)
+    if not match:
+        raise WspError("cannot read VERSION from bin/wsp")
+    return match.group(1)
+
+
+def upstream_baseline(ws: Workspace, checkout: Path, version: str) -> dict[str, str]:
+    """Hashes of the release the local copy came from, when there is no manifest."""
+    tag = f"v{version}"
+    fetched = ws.sh.run(
+        [
+            "git",
+            "-C",
+            str(checkout),
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "origin",
+            f"refs/tags/{tag}:refs/tags/{tag}",
+        ],
+        check=False,
+    )
+    if not fetched.ok:
+        return {}
+    base: dict[str, str] = {}
+    for rel in MANAGED:
+        shown = ws.sh.run(["git", "-C", str(checkout), "show", f"{tag}:{rel}"], check=False)
+        if shown.ok:
+            base[rel] = sha256_bytes(shown.out.encode())
+    return base
+
+
+def cmd_upgrade(ws: Workspace, args) -> int:
+    global QUIET
+    QUIET = args.quiet
+    dry_run = args.dry_run or ws.dry_run
+    manifest = read_manifest(ws)
+    source = args.source or os.environ.get("WSP_UPSTREAM") or manifest.get("source") or UPSTREAM
+    ref = args.ref or manifest.get("ref") or "main"
+
+    with tempfile.TemporaryDirectory(prefix="wsp-upgrade-") as tmp:
+        checkout = Path(tmp)
+        cloned = ws.sh.run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--single-branch",
+                "--branch",
+                ref,
+                source,
+                str(checkout),
+            ],
+            check=False,
+        )
+        if not cloned.ok:
+            detail = (cloned.err or cloned.out).strip().splitlines()
+            raise WspError(
+                f"cannot fetch {source} ({ref}): {detail[-1] if detail else 'git clone failed'}"
+            )
+
+        upstream_version = read_version((checkout / "bin" / "wsp").read_text())
+        upstream_commit = ws.sh.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=False
+        ).out.strip()
+        newer = version_key(upstream_version) > version_key(VERSION)
+
+        if args.check:
+            if newer:
+                print(f"update available: {VERSION} -> {upstream_version}")
+                return 1
+            print(f"up to date ({VERSION})")
+            return 0
+
+        if not newer and not args.force:
+            success(f"already up to date ({VERSION})")
+            return 0
+
+        base = {
+            key: value
+            for key, value in (manifest.get("files") or {}).items()
+            if isinstance(value, str)
+        }
+        if not base:
+            base = upstream_baseline(ws, checkout, VERSION)
+
+        plan: list[tuple[str, str, str]] = []
+        for rel in MANAGED:
+            source_file = checkout / rel
+            if not source_file.is_file():
+                continue
+            target = ws.root / rel
+            new_hash = sha256_file(source_file)
+            if not target.is_file():
+                plan.append((rel, "add", "new file"))
+                continue
+            old_hash = sha256_file(target)
+            if old_hash == new_hash:
+                continue
+            base_hash = base.get(rel)
+            if base_hash and old_hash == base_hash:
+                plan.append((rel, "update", ""))
+            elif base_hash and new_hash == base_hash:
+                plan.append((rel, "keep", "locally modified, upstream unchanged"))
+            elif base_hash:
+                plan.append((rel, "conflict", "both changed"))
+            else:
+                plan.append((rel, "conflict", "no baseline for this file"))
+
+        if not newer and not args.force and not plan:
+            success(f"already up to date ({VERSION})")
+            return 0
+
+        for rel, action, detail in plan:
+            if action == "conflict":
+                print(f"  {'force ' if args.force else 'skip  '}{rel} ({detail})")
+            elif detail:
+                print(f"  {action:<6} {rel} ({detail})")
+            else:
+                print(f"  {action:<6} {rel}")
+
+        if dry_run:
+            return 0
+
+        backup_dir = ws.root / ".wsp-backup" / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        changed = 0
+        conflicts: list[str] = []
+        for rel, action, _ in plan:
+            target = ws.root / rel
+            source_file = checkout / rel
+            if action in ("add", "update") or (action == "conflict" and args.force):
+                if action == "conflict":
+                    backup = backup_dir / rel
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, backup)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_name(target.name + ".wsp-tmp")
+                shutil.copyfile(source_file, temporary)
+                shutil.copymode(source_file, temporary)
+                os.replace(temporary, target)
+                changed += 1
+            elif action == "conflict":
+                pending = target.with_name(target.name + ".wsp-new")
+                shutil.copyfile(source_file, pending)
+                conflicts.append(rel)
+
+        files = dict(base)
+        for rel in MANAGED:
+            target = ws.root / rel
+            source_file = checkout / rel
+            if (
+                target.is_file()
+                and source_file.is_file()
+                and sha256_file(target) == sha256_file(source_file)
+            ):
+                files[rel] = sha256_file(target)
+
+        bin_path = ws.root / "bin" / "wsp"
+        local_version = read_version(bin_path.read_text()) if bin_path.is_file() else VERSION
+        write_manifest(
+            ws,
+            {
+                "source": source,
+                "ref": ref,
+                "version": local_version,
+                "upstream_version": upstream_version,
+                "commit": upstream_commit,
+                "files": files,
+            },
+        )
+
+        if changed:
+            success(f"upgraded {VERSION} -> {local_version} ({changed} file(s))")
+        elif not conflicts:
+            success(f"already up to date ({VERSION})")
+        if conflicts:
+            warn(f"kept local {', '.join(conflicts)}; upstream copy saved as *.wsp-new")
+            warn("re-run with --force to overwrite (a backup is kept in .wsp-backup/)")
+        return 0
+
+
+def to_ssh(url: str) -> str:
+    if url.startswith("https://github.com/"):
+        return "git@github.com:" + url[len("https://github.com/") :]
+    return url
+
+
+def cmd_convert_ssh(ws: Workspace, args) -> int:
+    converted = 0
+    origin = ws.out("remote", "get-url", "origin")
+    if origin and to_ssh(origin) != origin:
+        print(f"  origin: {origin} -> {to_ssh(origin)}")
+        ws.write("remote", "set-url", "origin", to_ssh(origin))
+        converted += 1
+
+    for sub in ws.submodules():
+        new_url = to_ssh(sub.url)
+        if new_url != sub.url:
+            print(f"  {GITMODULES}: {sub.path} -> {new_url}")
+            ws.write("config", "-f", GITMODULES, f"submodule.{sub.path}.url", new_url)
+            converted += 1
+        path = ws.root / sub.path
+        if (path / ".git").exists():
+            current = ws.out("remote", "get-url", "origin", cwd=path)
+            if current and to_ssh(current) != current:
+                print(f"  {sub.path}: {current} -> {to_ssh(current)}")
+                ws.write("remote", "set-url", "origin", to_ssh(current), cwd=path)
+                converted += 1
+
+    if converted and not ws.dry_run:
+        ws.write("submodule", "sync", "--recursive", check=False)
+    success(f"{converted} URL(s) converted" if converted else "all remotes already use SSH")
+    return 0
+
+
+def cmd_init(ws: Workspace, args) -> int:
+    ws.write("submodule", "sync", "--recursive")
+    ws.write("submodule", "update", "--init", "--recursive")
+    ws.normalize()
+    update_readme_tree(ws)
+    seed_manifest(ws)
+    if args.customize:
+        customize_readme(ws)
+    success("workspace initialised")
+    info("next: wsp status, then wsp doctor")
+    return 0
+
+
+def customize_readme(ws: Workspace) -> None:
+    path = ws.root / README
+    if not path.is_file():
+        return
+    origin = ws.out("remote", "get-url", "origin")
+    if origin and "template" in origin.lower():
+        info(f"{README} left untouched: origin looks like the template repository")
+        return
+
+    text = path.read_text()
+    email = ws.out("config", "user.email")
+    changed = False
+
+    if origin:
+        text, count = re.subn(
+            r"(<!-- CLONE_URL_START -->).*?(<!-- CLONE_URL_END -->)",
+            lambda match: f"{match.group(1)}git clone --recursive {origin}{match.group(2)}",
+            text,
+            flags=re.S,
+        )
+        changed |= bool(count)
+    if email:
+        new_text = text.replace(
+            'ssh-keygen -t ed25519 -C "your-email@example.com"', f'ssh-keygen -t ed25519 -C "{email}"'
+        )
+        changed |= new_text != text
+        text = new_text
+    if origin and "template" not in origin.lower():
+        new_text = re.sub(r"<!-- TEMPLATE_START -->.*?<!-- TEMPLATE_END -->\n?", "", text, flags=re.S)
+        changed |= new_text != text
+        text = new_text
+    if origin:
+        match = re.search(r"github\.com[:/](.+?)(?:\.git)?$", origin)
+        if match:
+            repo = match.group(1)
+            new_text = text.replace("git@github.com:username/repo.git", f"git@github.com:{repo}.git")
+            new_text = new_text.replace(
+                "https://github.com/username/repo.git", f"https://github.com/{repo}.git"
+            )
+            changed |= new_text != text
+            text = new_text
+    if changed:
+        path.write_text(text)
+        success(f"customized {README}")
+
+
+def cmd_doctor(ws: Workspace, args) -> int:
+    checks: list[tuple[str, str, str]] = []
+
+    def add(status: str, label: str, detail: str = "") -> None:
+        checks.append((status, label, detail))
+
+    if shutil.which("git"):
+        add("ok", "git available", ws.out("--version"))
+    else:
+        add("fail", "git available", "install git")
+
+    if not (ws.root / ".git").exists():
+        add("fail", "workspace is a git checkout", str(ws.root))
+        return report_checks(checks, args)
+
+    add("ok", "workspace root", str(ws.root))
+    gm = ws.gitmodules_path()
+    subs = ws.submodules()
+    if not gm.is_file():
+        add("warn", f"{GITMODULES} present", "no submodules yet")
+    else:
+        add("ok", f"{GITMODULES} present", f"{len(subs)} entr(y/ies)")
+
+    counts: dict[str, int] = {}
+    for sub in subs:
+        counts[sub.path] = counts.get(sub.path, 0) + 1
+    duplicates = [path for path, count in counts.items() if count > 1]
+    add("fail" if duplicates else "ok", "unique submodule paths", ", ".join(duplicates) or "all unique")
+
+    for sub in subs:
+        if not sub.url:
+            add("fail", f"{sub.path}: url", "missing url in .gitmodules")
+        if not sub.branch:
+            add("warn", f"{sub.path}: branch", f"missing branch, defaulting to {DEFAULT_BRANCH}")
+        if sub.ignore != "all":
+            add("warn", f"{sub.path}: ignore", f"'{sub.ignore}' (expected 'all')")
+        if sub.url.startswith("https://"):
+            add("warn", f"{sub.path}: url", "HTTPS (run `wsp convert-ssh` for key-based auth)")
+
+        path = ws.root / sub.path
+        if not path.exists():
+            add("fail", f"{sub.path}: checkout", "missing on disk (run `wsp sync`)")
+            continue
+        if not (path / ".git").exists():
+            add("fail", f"{sub.path}: checkout", "not initialized (run `wsp sync`)")
+            continue
+        pinned = ws.pinned(sub)
+        if pinned and not ws.git("cat-file", "-e", pinned, cwd=path, check=False).ok:
+            add("fail", f"{sub.path}: pinned commit", f"{pinned[:8]} not present (orphaned pointer)")
+        else:
+            add("ok", f"{sub.path}: pinned commit", pinned[:8] if pinned else "no commit recorded")
+        if ws.out("status", "--porcelain", cwd=path).strip():
+            add("warn", f"{sub.path}: working tree", "uncommitted changes")
+        head = ws.out("rev-parse", "HEAD", cwd=path)
+        if pinned and head and pinned != head:
+            add("warn", f"{sub.path}: pointer", "checked-out commit differs from the workspace index")
+
+    cache = ws.root / ".git" / "modules"
+    if cache.is_dir():
+        known = {sub.path for sub in subs}
+        stale = sorted(entry.name for entry in cache.iterdir() if entry.name not in known)
+        add("warn" if stale else "ok", "submodule cache", ", ".join(stale) if stale else "in sync")
+
+    try:
+        update_readme_tree(ws, check=True, show_diff=False)
+        add("ok", f"{README} file tree", "current")
+    except WspError:
+        add("warn", f"{README} file tree", "stale (run `wsp tree`)")
+
+    if gm.is_file() and render_gitmodules(subs) != gm.read_text():
+        add("warn", f"{GITMODULES} format", "not sorted/normalized (run `wsp update --normalize-only`)")
+    else:
+        add("ok", f"{GITMODULES} format", "normalized")
+
+    manifest_path = ws.root / MANIFEST
+    if manifest_path.is_file():
+        manifest = read_manifest(ws)
+        recorded = manifest.get("files") or {}
+        modified = [
+            rel
+            for rel in MANAGED
+            if (ws.root / rel).is_file()
+            and recorded.get(rel)
+            and sha256_file(ws.root / rel) != recorded[rel]
+        ]
+        add(
+            "warn" if modified else "ok",
+            "managed files",
+            f"{', '.join(modified)} modified (upgrade will keep them)" if modified else "match the manifest",
+        )
+    else:
+        add("ok", "upstream manifest", "not tracked yet (run `wsp init`)")
+
+    dirty = [
+        line
+        for line in ws.out("status", "--porcelain", "--ignore-submodules=all").splitlines()
+        if line.strip()
+    ]
+    add(
+        "warn" if dirty else "ok",
+        "workspace working tree",
+        f"{len(dirty)} changed file(s)" if dirty else "clean",
+    )
+    return report_checks(checks, args)
+
+
+def report_checks(checks: list[tuple[str, str, str]], args) -> int:
+    failures = [check for check in checks if check[0] == "fail"]
+    warnings = [check for check in checks if check[0] == "warn"]
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "checks": [{"status": s, "check": label, "detail": detail} for s, label, detail in checks],
+                    "failures": len(failures),
+                    "warnings": len(warnings),
+                },
+                indent=2,
+            )
+        )
+    else:
+        marks = {"ok": paint("OK  ", "32"), "warn": paint("WARN", "33"), "fail": paint("FAIL", "31")}
+        for status, label, detail in checks:
+            print(f"  {marks[status]}  {label:<34} {detail}")
+        print()
+        print(f"{len(checks)} checks, {len(failures)} failure(s), {len(warnings)} warning(s)")
+    if failures:
+        return 1
+    if warnings and args.strict:
+        return 1
+    return 0
+
+
+# ------------------------------------------------------------------------ argparse
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=PROGRAM,
+        description="manage this git-submodule workspace from one command",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "examples:\n"
+            "  wsp status --json\n"
+            "  wsp add git@github.com:you/project.git\n"
+            "  wsp update --no-push\n"
+            "  wsp exec -- git status --short\n"
+        ),
+    )
+    parser.add_argument("--root", help="workspace checkout (default: find it from cwd)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="print every git command")
+    parser.add_argument("--dry-run", action="store_true", help="print mutations, change nothing")
+    parser.add_argument("--version", action="version", version=f"{PROGRAM} {VERSION}")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument(
+        "-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+    )
+    common.add_argument(
+        "--dry-run", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+    )
+
+    def cmd_parser(name, **kwargs):
+        return sub.add_parser(name, parents=[common], **kwargs)
+
+    status = cmd_parser("status", help="branch, head, dirty and ahead/behind per submodule")
+    status.add_argument("names", nargs="*", help="only these submodules")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=cmd_status)
+
+    listing = cmd_parser("list", help="print submodule names")
+    listing.add_argument("--json", action="store_true")
+    listing.add_argument("--urls", action="store_true")
+    listing.add_argument("--paths", action="store_true")
+    listing.set_defaults(func=cmd_list)
+
+    add = cmd_parser("add", help="add a submodule")
+    add.add_argument("url", nargs="?", help="SSH/HTTPS URL (prompted when omitted)")
+    add.add_argument("path", nargs="?", help="folder name (default: repo name)")
+    add.add_argument("--branch", default=DEFAULT_BRANCH)
+    add.add_argument("--commit", action="store_true")
+    add.add_argument("--push", action="store_true", help="commit and push")
+    add.add_argument("--sign", action="store_true", help="sign the commit (-S)")
+    add.add_argument("-m", "--message")
+    add.set_defaults(func=cmd_add)
+
+    remove = cmd_parser("remove", help="remove a submodule and its cache")
+    remove.add_argument("name")
+    remove.add_argument("--force", action="store_true", help="discard uncommitted changes")
+    remove.add_argument("--commit", action="store_true")
+    remove.add_argument("--sign", action="store_true")
+    remove.add_argument("-m", "--message")
+    remove.set_defaults(func=cmd_remove)
+
+    update = cmd_parser("update", help="fast-forward submodules and commit pointer bumps")
+    update.add_argument("names", nargs="*", help="only these submodules")
+    update.add_argument("--no-pull", action="store_true", help="do not pull the workspace")
+    update.add_argument("--no-push", action="store_true")
+    update.add_argument("--no-stash", action="store_true", help="skip dirty submodules instead of stashing")
+    update.add_argument("--normalize-only", action="store_true", help="only .gitmodules + README")
+    update.add_argument("--ci", action="store_true", help="GitHub Actions mode: no stash, push")
+    update.add_argument("--sign", action="store_true")
+    update.add_argument("-m", "--message")
+    update.set_defaults(func=cmd_update)
+
+    sync = cmd_parser("sync", help="init submodules and check out configured branches")
+    sync.add_argument("--checkout", action="store_true", default=True)
+    sync.add_argument("--no-checkout", dest="checkout", action="store_false")
+    sync.add_argument("--no-pull", action="store_true")
+    sync.set_defaults(func=cmd_sync)
+
+    tree = cmd_parser("tree", help="regenerate the README file tree")
+    tree.add_argument("--check", action="store_true", help="exit 1 when stale")
+    tree.add_argument("--no-stage", action="store_true")
+    tree.set_defaults(func=cmd_tree)
+
+    doctor = cmd_parser("doctor", help="preflight checks; exit 1 on failure")
+    doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--strict", action="store_true", help="treat warnings as failures")
+    doctor.set_defaults(func=cmd_doctor)
+
+    execute = cmd_parser("exec", help="run a command in every submodule")
+    execute.add_argument("--only", action="append", default=[], metavar="NAME")
+    execute.add_argument("command", nargs=argparse.REMAINDER)
+    execute.set_defaults(func=cmd_exec)
+
+    path = cmd_parser("path", help="print a submodule's absolute path")
+    path.add_argument("name")
+    path.set_defaults(func=cmd_path)
+
+    show = cmd_parser("show", help="status card for one submodule (same as `wsp NAME`)")
+    show.add_argument("name")
+    show.add_argument("git", nargs=argparse.REMAINDER, help="git arguments to run in that folder instead")
+    show.set_defaults(func=cmd_show)
+
+    cd = cmd_parser("cd", help='print a path: cd "$(wsp cd NAME)"')
+    cd.add_argument("name")
+    cd.set_defaults(func=cmd_cd)
+
+    shell_init = cmd_parser("shell-init", help="print the `wsp <folder>` shell function")
+    shell_init.set_defaults(func=cmd_shell_init)
+
+    upgrade = cmd_parser("upgrade", help="update the tool from the template repository")
+    upgrade.add_argument("--check", action="store_true", help="exit 1 when a newer version exists")
+    upgrade.add_argument("--source", help="template repository (default: the published template)")
+    upgrade.add_argument("--ref", help="branch or tag to install (default: main)")
+    upgrade.add_argument("--force", action="store_true", help="overwrite local edits, keeping a backup")
+    upgrade.add_argument("-q", "--quiet", action="store_true", help="only errors and conflicts")
+    upgrade.set_defaults(func=cmd_upgrade)
+
+    convert = cmd_parser("convert-ssh", help="rewrite GitHub HTTPS remotes to SSH")
+    convert.set_defaults(func=cmd_convert_ssh)
+
+    init = cmd_parser("init", help="initialise a fresh clone")
+    init.add_argument("--customize", action="store_true", help="fill README placeholders from git config")
+    init.set_defaults(func=cmd_init)
+
+    return parser
+
+
+COMMANDS = {
+    "status",
+    "list",
+    "add",
+    "remove",
+    "update",
+    "sync",
+    "tree",
+    "doctor",
+    "exec",
+    "path",
+    "show",
+    "cd",
+    "shell-init",
+    "convert-ssh",
+    "init",
+    "upgrade",
+}
+
+
+def _first_positional(argv: list[str]) -> int | None:
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--":
+            return index + 1 if index + 1 < len(argv) else None
+        if arg == "--root":
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        return index
+    return None
+
+
+def _global_options(argv: list[str]):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--root")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    return parser.parse_known_args(argv)[0]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+
+    # `wsp <folder> [git args]` - the folder shorthand, resolved before argparse.
+    index = _first_positional(argv)
+    if index is not None and argv[index] not in COMMANDS:
+        candidate = argv[index]
+        try:
+            options = _global_options(argv[:index])
+            workspace = Workspace(
+                find_root(options.root), verbose=options.verbose, dry_run=options.dry_run
+            )
+            return show_submodule(workspace, candidate, argv[index + 1 :])
+        except WspError as error:
+            fail(str(error))
+            return 1
+
+    args = parser.parse_args(argv)
+    if args.command == "shell-init":
+        return cmd_shell_init(args)
+    try:
+        root = find_root(args.root)
+        workspace = Workspace(root, verbose=args.verbose, dry_run=args.dry_run)
+        return args.func(workspace, args)
+    except WspError as error:
+        fail(str(error))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
