@@ -101,7 +101,7 @@ def product_tree() -> str:
 
 
 def release_commit(tree: str, version: str, parent: str | None) -> str:
-    args = ["git", "commit-tree", tree]
+    args = ["commit-tree", tree]
     if parent:
         args += ["-p", parent]
     args += ["-m", f"Release v{version}"]
