@@ -48,7 +48,7 @@ def ensure_clean() -> None:
         raise SystemExit(f"release from dev, not {branch}")
     if git("status", "--porcelain").stdout.strip():
         raise SystemExit("working tree is not clean; commit first")
-    git("fetch", "--quiet", "origin", "dev", check=False)
+    git("fetch", "--quiet", "origin", check=False)
     behind = git("rev-list", "--count", "HEAD..origin/dev").stdout.strip()
     if behind and behind != "0":
         raise SystemExit("dev is behind origin/dev; pull first")
@@ -118,7 +118,7 @@ def tag_release(version: str, commit: str) -> str:
 
 
 def push_release(commit: str, tag: str) -> None:
-    git("fetch", "--quiet", "origin", "main", check=False)
+    git("fetch", "--quiet", "origin", check=False)
     git("update-ref", "refs/heads/main", commit)
     git("push", "--force-with-lease", "origin", f"{commit}:refs/heads/main")
     git("push", "origin", f"refs/tags/{tag}")
