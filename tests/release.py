@@ -15,12 +15,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,27 +141,56 @@ def notes(version: str, body: str | None) -> str:
     )
 
 
-def github_release(tag: str, version: str, body: str) -> None:
-    if not shutil.which("gh"):
-        print(f":: gh not found; create the release at {REPO}/releases/new?tag={tag}")
-        return
-    proc = run(
-        [
-            "gh",
-            "release",
-            "create",
-            tag,
-            "--verify-tag",
-            "--title",
-            f"wsp {version}",
-            "--notes",
-            body,
-        ],
-        check=False,
+def api_release(tag: str, version: str, body: str) -> bool:
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if not token:
+        return False
+    payload = json.dumps(
+        {"tag_name": tag, "name": f"wsp {version}", "body": body, "draft": False, "prerelease": False}
+    ).encode()
+    request = urllib.request.Request(
+        REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "wsp-release",
+        },
+        method="POST",
     )
-    if proc.returncode != 0:
+    try:
+        with urllib.request.urlopen(request) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as error:
+        print(f":: API release failed: {error.code} {error.read().decode()[:200]}")
+        return False
+    print(f":: release {data['html_url']}")
+    return True
+
+
+def github_release(tag: str, version: str, body: str) -> None:
+    if shutil.which("gh"):
+        proc = run(
+            [
+                "gh",
+                "release",
+                "create",
+                tag,
+                "--verify-tag",
+                "--title",
+                f"wsp {version}",
+                "--notes",
+                body,
+            ],
+            check=False,
+        )
+        if proc.returncode == 0:
+            return
         print(f":: gh release failed: {proc.stderr.strip()}")
-        print(f":: create it manually at {REPO}/releases/new?tag={tag}")
+    if api_release(tag, version, body):
+        return
+    print(f":: create it manually at {REPO}/releases/new?tag={tag}")
 
 
 def main() -> int:
