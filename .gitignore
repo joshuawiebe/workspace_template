@@ -83,3 +83,8 @@ coverage/
 
 # Agent memory / scratch
 .openhands/
+
+# wsp upgrade state
+.wsp-upstream.json
+.wsp-backup/
+*.wsp-new

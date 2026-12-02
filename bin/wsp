@@ -14,12 +14,15 @@ Single-file CLI, standard library only, Python 3.11+.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,8 +32,12 @@ README = "README.md"
 TREE_FENCE = "```filetree"
 DEFAULT_BRANCH = "main"
 STASH_PREFIX = "wsp-update-backup"
+UPSTREAM = "https://github.com/joshuawiebe/workspace_template"
+MANIFEST = ".wsp-upstream.json"
+MANAGED = ("bin/wsp", "install.sh", "completions/wsp.bash")
 
 PROGRAM = "wsp"
+QUIET = False
 
 
 class WspError(RuntimeError):
@@ -94,10 +101,14 @@ def paint(text: str, code: str, stream=sys.stdout) -> str:
 
 
 def info(message: str) -> None:
+    if QUIET:
+        return
     print(f"{paint('::', '34')} {message}")
 
 
 def success(message: str) -> None:
+    if QUIET:
+        return
     print(f"{paint('ok', '32')} {message}")
 
 
@@ -328,17 +339,6 @@ class Workspace:
 
 FIXED_DIRS = [
     (
-        ".automations/",
-        "thin shims - the logic lives in bin/wsp",
-        [
-            ("add-submodule.sh", "wsp add"),
-            ("bootstrap.sh", "wsp sync"),
-            ("convert-to-ssh.sh", "wsp convert-ssh"),
-            ("remove-submodule.sh", "wsp remove"),
-            ("update.sh", "wsp update"),
-        ],
-    ),
-    (
         ".github/",
         "hidden github automation scripts",
         [
@@ -349,15 +349,19 @@ FIXED_DIRS = [
             )
         ],
     ),
-    ("bin/", "the wsp CLI (one file, stdlib only)", [("wsp", "status, add, update, sync, doctor, tree")]),
+    (
+        "bin/",
+        "the wsp CLI (one file, stdlib only)",
+        [("wsp", "status, add, update, sync, doctor, tree, upgrade")],
+    ),
     ("completions/", "shell completion", [("wsp.bash", "bash completion")]),
-    ("tests/", "CLI test suite (real git, no mocks)", [("test_wsp.py", "python3 -m unittest discover -s tests")]),
 ]
 
 ROOT_FILES = [
     (".gitignore", "root ignores"),
     (GITMODULES, "defines all submodules (ignore = all)"),
-    ("install.sh", "link wsp into PATH"),
+    ("LICENSE", "MIT"),
+    ("install.sh", "link wsp into PATH, install completion"),
     (README, "this file"),
 ]
 
@@ -504,6 +508,8 @@ def commit_staged(ws: Workspace, message: str, sign: bool = False) -> bool:
 
 
 def cmd_status(ws: Workspace, args) -> int:
+    if getattr(args, "names", None) and len(args.names) == 1 and not args.json:
+        return show_submodule(ws, args.names[0], [])
     records = ws.all_records()
     if getattr(args, "names", None):
         wanted = {ws.find(name).path for name in args.names}
@@ -870,7 +876,7 @@ def cmd_cd(ws: Workspace, args) -> int:
     return 0
 
 
-SHELL_INIT = '''# wsp shell integration: `wsp <folder>` and `ws <folder>` both jump into that submodule.
+SHELL_INIT = '''# wsp shell integration: `wsp <folder>` jumps into that submodule.
 # Add once to ~/.bashrc or ~/.zshrc:
 #   eval "$(wsp shell-init)"
 _wsp_jump() {
@@ -881,7 +887,6 @@ _wsp_jump() {
   fi
 }
 wsp() { _wsp_jump "$@"; }
-ws() { _wsp_jump "$@"; }
 '''
 
 
@@ -893,6 +898,231 @@ def cmd_shell_init(args) -> int:
 def cmd_path(ws: Workspace, args) -> int:
     print(ws.root / ws.find(args.name).path)
     return 0
+
+
+# ---------------------------------------------------------------------- upgrade
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    return sha256_bytes(path.read_bytes())
+
+
+def read_manifest(ws: Workspace) -> dict:
+    path = ws.root / MANIFEST
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_manifest(ws: Workspace, data: dict) -> None:
+    (ws.root / MANIFEST).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def seed_manifest(ws: Workspace) -> None:
+    """Record the current managed files so later upgrades can detect local edits."""
+    path = ws.root / MANIFEST
+    if path.is_file():
+        return
+    files = {rel: sha256_file(ws.root / rel) for rel in MANAGED if (ws.root / rel).is_file()}
+    write_manifest(ws, {"source": UPSTREAM, "ref": "main", "version": VERSION, "files": files})
+
+
+def version_key(value: str) -> tuple[int, ...]:
+    numbers = [int(part) for part in re.findall(r"\d+", value)[:3]]
+    return tuple(numbers) if numbers else (0,)
+
+
+def read_version(text: str) -> str:
+    match = re.search(r'^VERSION = "([^"]+)"', text, re.M)
+    if not match:
+        raise WspError("cannot read VERSION from bin/wsp")
+    return match.group(1)
+
+
+def upstream_baseline(ws: Workspace, checkout: Path, version: str) -> dict[str, str]:
+    """Hashes of the release the local copy came from, when there is no manifest."""
+    tag = f"v{version}"
+    fetched = ws.sh.run(
+        [
+            "git",
+            "-C",
+            str(checkout),
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "origin",
+            f"refs/tags/{tag}:refs/tags/{tag}",
+        ],
+        check=False,
+    )
+    if not fetched.ok:
+        return {}
+    base: dict[str, str] = {}
+    for rel in MANAGED:
+        shown = ws.sh.run(["git", "-C", str(checkout), "show", f"{tag}:{rel}"], check=False)
+        if shown.ok:
+            base[rel] = sha256_bytes(shown.out.encode())
+    return base
+
+
+def cmd_upgrade(ws: Workspace, args) -> int:
+    global QUIET
+    QUIET = args.quiet
+    dry_run = args.dry_run or ws.dry_run
+    manifest = read_manifest(ws)
+    source = args.source or os.environ.get("WSP_UPSTREAM") or manifest.get("source") or UPSTREAM
+    ref = args.ref or manifest.get("ref") or "main"
+
+    with tempfile.TemporaryDirectory(prefix="wsp-upgrade-") as tmp:
+        checkout = Path(tmp)
+        cloned = ws.sh.run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--single-branch",
+                "--branch",
+                ref,
+                source,
+                str(checkout),
+            ],
+            check=False,
+        )
+        if not cloned.ok:
+            detail = (cloned.err or cloned.out).strip().splitlines()
+            raise WspError(
+                f"cannot fetch {source} ({ref}): {detail[-1] if detail else 'git clone failed'}"
+            )
+
+        upstream_version = read_version((checkout / "bin" / "wsp").read_text())
+        upstream_commit = ws.sh.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=False
+        ).out.strip()
+        newer = version_key(upstream_version) > version_key(VERSION)
+
+        if args.check:
+            if newer:
+                print(f"update available: {VERSION} -> {upstream_version}")
+                return 1
+            print(f"up to date ({VERSION})")
+            return 0
+
+        if not newer and not args.force:
+            success(f"already up to date ({VERSION})")
+            return 0
+
+        base = {
+            key: value
+            for key, value in (manifest.get("files") or {}).items()
+            if isinstance(value, str)
+        }
+        if not base:
+            base = upstream_baseline(ws, checkout, VERSION)
+
+        plan: list[tuple[str, str, str]] = []
+        for rel in MANAGED:
+            source_file = checkout / rel
+            if not source_file.is_file():
+                continue
+            target = ws.root / rel
+            new_hash = sha256_file(source_file)
+            if not target.is_file():
+                plan.append((rel, "add", "new file"))
+                continue
+            old_hash = sha256_file(target)
+            if old_hash == new_hash:
+                continue
+            base_hash = base.get(rel)
+            if base_hash and old_hash == base_hash:
+                plan.append((rel, "update", ""))
+            elif base_hash and new_hash == base_hash:
+                plan.append((rel, "keep", "locally modified, upstream unchanged"))
+            elif base_hash:
+                plan.append((rel, "conflict", "both changed"))
+            else:
+                plan.append((rel, "conflict", "no baseline for this file"))
+
+        if not newer and not args.force and not plan:
+            success(f"already up to date ({VERSION})")
+            return 0
+
+        for rel, action, detail in plan:
+            if action == "conflict":
+                print(f"  {'force ' if args.force else 'skip  '}{rel} ({detail})")
+            elif detail:
+                print(f"  {action:<6} {rel} ({detail})")
+            else:
+                print(f"  {action:<6} {rel}")
+
+        if dry_run:
+            return 0
+
+        backup_dir = ws.root / ".wsp-backup" / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        changed = 0
+        conflicts: list[str] = []
+        for rel, action, _ in plan:
+            target = ws.root / rel
+            source_file = checkout / rel
+            if action in ("add", "update") or (action == "conflict" and args.force):
+                if action == "conflict":
+                    backup = backup_dir / rel
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, backup)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_name(target.name + ".wsp-tmp")
+                shutil.copyfile(source_file, temporary)
+                shutil.copymode(source_file, temporary)
+                os.replace(temporary, target)
+                changed += 1
+            elif action == "conflict":
+                pending = target.with_name(target.name + ".wsp-new")
+                shutil.copyfile(source_file, pending)
+                conflicts.append(rel)
+
+        files = dict(base)
+        for rel in MANAGED:
+            target = ws.root / rel
+            source_file = checkout / rel
+            if (
+                target.is_file()
+                and source_file.is_file()
+                and sha256_file(target) == sha256_file(source_file)
+            ):
+                files[rel] = sha256_file(target)
+
+        bin_path = ws.root / "bin" / "wsp"
+        local_version = read_version(bin_path.read_text()) if bin_path.is_file() else VERSION
+        write_manifest(
+            ws,
+            {
+                "source": source,
+                "ref": ref,
+                "version": local_version,
+                "upstream_version": upstream_version,
+                "commit": upstream_commit,
+                "files": files,
+            },
+        )
+
+        if changed:
+            success(f"upgraded {VERSION} -> {local_version} ({changed} file(s))")
+        elif not conflicts:
+            success(f"already up to date ({VERSION})")
+        if conflicts:
+            warn(f"kept local {', '.join(conflicts)}; upstream copy saved as *.wsp-new")
+            warn("re-run with --force to overwrite (a backup is kept in .wsp-backup/)")
+        return 0
 
 
 def to_ssh(url: str) -> str:
@@ -934,6 +1164,7 @@ def cmd_init(ws: Workspace, args) -> int:
     ws.write("submodule", "update", "--init", "--recursive")
     ws.normalize()
     update_readme_tree(ws)
+    seed_manifest(ws)
     if args.customize:
         customize_readme(ws)
     success("workspace initialised")
@@ -1061,6 +1292,25 @@ def cmd_doctor(ws: Workspace, args) -> int:
     else:
         add("ok", f"{GITMODULES} format", "normalized")
 
+    manifest_path = ws.root / MANIFEST
+    if manifest_path.is_file():
+        manifest = read_manifest(ws)
+        recorded = manifest.get("files") or {}
+        modified = [
+            rel
+            for rel in MANAGED
+            if (ws.root / rel).is_file()
+            and recorded.get(rel)
+            and sha256_file(ws.root / rel) != recorded[rel]
+        ]
+        add(
+            "warn" if modified else "ok",
+            "managed files",
+            f"{', '.join(modified)} modified (upgrade will keep them)" if modified else "match the manifest",
+        )
+    else:
+        add("ok", "upstream manifest", "not tracked yet (run `wsp init`)")
+
     dirty = [
         line
         for line in ws.out("status", "--porcelain", "--ignore-submodules=all").splitlines()
@@ -1124,18 +1374,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    status = sub.add_parser("status", help="branch, head, dirty and ahead/behind per submodule")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument(
+        "-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+    )
+    common.add_argument(
+        "--dry-run", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+    )
+
+    def cmd_parser(name, **kwargs):
+        return sub.add_parser(name, parents=[common], **kwargs)
+
+    status = cmd_parser("status", help="branch, head, dirty and ahead/behind per submodule")
     status.add_argument("names", nargs="*", help="only these submodules")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
 
-    listing = sub.add_parser("list", help="print submodule names")
+    listing = cmd_parser("list", help="print submodule names")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--urls", action="store_true")
     listing.add_argument("--paths", action="store_true")
     listing.set_defaults(func=cmd_list)
 
-    add = sub.add_parser("add", help="add a submodule")
+    add = cmd_parser("add", help="add a submodule")
     add.add_argument("url", nargs="?", help="SSH/HTTPS URL (prompted when omitted)")
     add.add_argument("path", nargs="?", help="folder name (default: repo name)")
     add.add_argument("--branch", default=DEFAULT_BRANCH)
@@ -1145,7 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("-m", "--message")
     add.set_defaults(func=cmd_add)
 
-    remove = sub.add_parser("remove", help="remove a submodule and its cache")
+    remove = cmd_parser("remove", help="remove a submodule and its cache")
     remove.add_argument("name")
     remove.add_argument("--force", action="store_true", help="discard uncommitted changes")
     remove.add_argument("--commit", action="store_true")
@@ -1153,7 +1415,7 @@ def build_parser() -> argparse.ArgumentParser:
     remove.add_argument("-m", "--message")
     remove.set_defaults(func=cmd_remove)
 
-    update = sub.add_parser("update", help="fast-forward submodules and commit pointer bumps")
+    update = cmd_parser("update", help="fast-forward submodules and commit pointer bumps")
     update.add_argument("names", nargs="*", help="only these submodules")
     update.add_argument("--no-pull", action="store_true", help="do not pull the workspace")
     update.add_argument("--no-push", action="store_true")
@@ -1164,47 +1426,55 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("-m", "--message")
     update.set_defaults(func=cmd_update)
 
-    sync = sub.add_parser("sync", help="init submodules and check out configured branches")
+    sync = cmd_parser("sync", help="init submodules and check out configured branches")
     sync.add_argument("--checkout", action="store_true", default=True)
     sync.add_argument("--no-checkout", dest="checkout", action="store_false")
     sync.add_argument("--no-pull", action="store_true")
     sync.set_defaults(func=cmd_sync)
 
-    tree = sub.add_parser("tree", help="regenerate the README file tree")
+    tree = cmd_parser("tree", help="regenerate the README file tree")
     tree.add_argument("--check", action="store_true", help="exit 1 when stale")
     tree.add_argument("--no-stage", action="store_true")
     tree.set_defaults(func=cmd_tree)
 
-    doctor = sub.add_parser("doctor", help="preflight checks; exit 1 on failure")
+    doctor = cmd_parser("doctor", help="preflight checks; exit 1 on failure")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--strict", action="store_true", help="treat warnings as failures")
     doctor.set_defaults(func=cmd_doctor)
 
-    execute = sub.add_parser("exec", help="run a command in every submodule")
+    execute = cmd_parser("exec", help="run a command in every submodule")
     execute.add_argument("--only", action="append", default=[], metavar="NAME")
     execute.add_argument("command", nargs=argparse.REMAINDER)
     execute.set_defaults(func=cmd_exec)
 
-    path = sub.add_parser("path", help="print a submodule's absolute path")
+    path = cmd_parser("path", help="print a submodule's absolute path")
     path.add_argument("name")
     path.set_defaults(func=cmd_path)
 
-    show = sub.add_parser("show", help="status card for one submodule (same as `wsp NAME`)")
+    show = cmd_parser("show", help="status card for one submodule (same as `wsp NAME`)")
     show.add_argument("name")
     show.add_argument("git", nargs=argparse.REMAINDER, help="git arguments to run in that folder instead")
     show.set_defaults(func=cmd_show)
 
-    cd = sub.add_parser("cd", help='print a path: cd "$(wsp cd NAME)"')
+    cd = cmd_parser("cd", help='print a path: cd "$(wsp cd NAME)"')
     cd.add_argument("name")
     cd.set_defaults(func=cmd_cd)
 
-    shell_init = sub.add_parser("shell-init", help="print the `ws <folder>` shell function")
+    shell_init = cmd_parser("shell-init", help="print the `wsp <folder>` shell function")
     shell_init.set_defaults(func=cmd_shell_init)
 
-    convert = sub.add_parser("convert-ssh", help="rewrite GitHub HTTPS remotes to SSH")
+    upgrade = cmd_parser("upgrade", help="update the tool from the template repository")
+    upgrade.add_argument("--check", action="store_true", help="exit 1 when a newer version exists")
+    upgrade.add_argument("--source", help="template repository (default: the published template)")
+    upgrade.add_argument("--ref", help="branch or tag to install (default: main)")
+    upgrade.add_argument("--force", action="store_true", help="overwrite local edits, keeping a backup")
+    upgrade.add_argument("-q", "--quiet", action="store_true", help="only errors and conflicts")
+    upgrade.set_defaults(func=cmd_upgrade)
+
+    convert = cmd_parser("convert-ssh", help="rewrite GitHub HTTPS remotes to SSH")
     convert.set_defaults(func=cmd_convert_ssh)
 
-    init = sub.add_parser("init", help="initialise a fresh clone")
+    init = cmd_parser("init", help="initialise a fresh clone")
     init.add_argument("--customize", action="store_true", help="fill README placeholders from git config")
     init.set_defaults(func=cmd_init)
 
@@ -1227,6 +1497,7 @@ COMMANDS = {
     "shell-init",
     "convert-ssh",
     "init",
+    "upgrade",
 }
 
 

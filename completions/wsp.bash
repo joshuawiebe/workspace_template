@@ -18,10 +18,10 @@ _wsp() {
   local cur prev
   cur=${COMP_WORDS[COMP_CWORD]}
   prev=${COMP_WORDS[COMP_CWORD-1]}
-  local commands="status list add remove update sync tree doctor exec path show cd shell-init convert-ssh init"
+  local commands="status list add remove update sync tree doctor exec path show cd shell-init convert-ssh init upgrade"
 
   case "$prev" in
-    wsp|ws) COMPREPLY=($(compgen -W "$commands $(_wsp_modules) --root --verbose --dry-run" -- "$cur")); return 0 ;;
+    wsp) COMPREPLY=($(compgen -W "$commands $(_wsp_modules) --root --verbose --dry-run" -- "$cur")); return 0 ;;
     remove|path|show|cd) COMPREPLY=($(compgen -W "$(_wsp_modules)" -- "$cur")); return 0 ;;
     --only) COMPREPLY=($(compgen -W "$(_wsp_modules)" -- "$cur")); return 0 ;;
     --root) COMPREPLY=($(compgen -d -- "$cur")); return 0 ;;
@@ -40,10 +40,10 @@ _wsp() {
     show) COMPREPLY=($(compgen -W "$(_wsp_modules)" -- "$cur")) ;;
     cd|path) COMPREPLY=($(compgen -W "$(_wsp_modules)" -- "$cur")) ;;
     init) COMPREPLY=($(compgen -W "--customize" -- "$cur")) ;;
+    upgrade) COMPREPLY=($(compgen -W "--check --source --ref --force --dry-run --quiet" -- "$cur")) ;;
     *) COMPREPLY=($(compgen -W "$commands $(_wsp_modules)" -- "$cur")) ;;
   esac
   return 0
 }
 
 complete -F _wsp wsp
-complete -F _wsp ws
