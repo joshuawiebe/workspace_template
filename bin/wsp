@@ -26,7 +26,24 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-VERSION = "1.0.0"
+try:
+    _data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    VENDOR_DIR = _data_home / "wsp" / "vendor"
+except RuntimeError:
+    VENDOR_DIR = None
+if VENDOR_DIR and VENDOR_DIR.is_dir() and str(VENDOR_DIR) not in sys.path:
+    sys.path.insert(0, str(VENDOR_DIR))
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+
+    RICH = True
+except Exception:  # rich is optional; the CLI stays stdlib-only
+    RICH = False
+
+VERSION = "1.1.0"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
@@ -507,6 +524,61 @@ def commit_staged(ws: Workspace, message: str, sign: bool = False) -> bool:
 # ----------------------------------------------------------------------- commands
 
 
+def status_summary(records: list[dict]) -> str:
+    dirty = sum(1 for record in records if record["dirty"])
+    behind = sum(1 for record in records if record["behind"])
+    uninit = sum(1 for record in records if record["state"] in ("uninitialized", "missing"))
+    summary = [f"{len(records)} submodule(s)"]
+    if dirty:
+        summary.append(f"{dirty} dirty")
+    if behind:
+        summary.append(f"{behind} behind")
+    if uninit:
+        summary.append(f"{uninit} not initialized")
+    return ", ".join(summary)
+
+
+def state_style(state: str) -> str:
+    if state == "clean":
+        return "green"
+    if state in ("missing", "uninitialized"):
+        return "red"
+    return "yellow"
+
+
+def rich_status(ws: Workspace, records: list[dict]) -> int:
+    console = Console()
+    table = Table(
+        title=f"wsp {VERSION} · {ws.root}",
+        title_justify="left",
+        box=None,
+        pad_edge=False,
+        show_edge=False,
+    )
+    table.add_column("NAME", style="bold", no_wrap=True)
+    table.add_column("BRANCH", no_wrap=True)
+    table.add_column("HEAD", style="dim", no_wrap=True)
+    table.add_column("STATE", no_wrap=True)
+    table.add_column("AHEAD/BEHIND", justify="right", no_wrap=True)
+    table.add_column("PATH", style="dim", no_wrap=True)
+    for record in records:
+        movement = "-"
+        if record["ahead"] is not None or record["behind"] is not None:
+            movement = f"+{record['ahead']}/-{record['behind']}"
+        table.add_row(
+            record["name"],
+            record["current_branch"] or record["branch"],
+            record["head"][:8] or "-",
+            record["state"],
+            movement,
+            record["path"],
+            style=state_style(record["state"]),
+        )
+    console.print(table)
+    console.print(status_summary(records), style="dim")
+    return 0
+
+
 def cmd_status(ws: Workspace, args) -> int:
     if getattr(args, "names", None) and len(args.names) == 1 and not args.json:
         return show_submodule(ws, args.names[0], [])
@@ -520,6 +592,8 @@ def cmd_status(ws: Workspace, args) -> int:
     if not records:
         info("no submodules yet - add one with `wsp add <url>`")
         return 0
+    if RICH and sys.stdout.isatty():
+        return rich_status(ws, records)
 
     headers = ["NAME", "BRANCH", "HEAD", "STATE", "AHEAD/BEHIND", "PATH"]
     rows = []
@@ -545,18 +619,8 @@ def cmd_status(ws: Workspace, args) -> int:
         line = "  ".join(row[i].ljust(widths[i]) for i in range(len(headers))).rstrip()
         print(paint(line, "33") if row[3] != "clean" else line)
 
-    dirty = sum(1 for record in records if record["dirty"])
-    behind = sum(1 for record in records if record["behind"])
-    uninit = sum(1 for record in records if record["state"] in ("uninitialized", "missing"))
-    summary = [f"{len(records)} submodule(s)"]
-    if dirty:
-        summary.append(f"{dirty} dirty")
-    if behind:
-        summary.append(f"{behind} behind")
-    if uninit:
-        summary.append(f"{uninit} not initialized")
     print()
-    print(", ".join(summary))
+    print(status_summary(records))
     return 0
 
 
@@ -836,6 +900,36 @@ def cmd_show(ws: Workspace, args) -> int:
     return show_submodule(ws, args.name, args.git or [])
 
 
+def card_lines(ws: Workspace, sub: Sub, record: dict, path: Path) -> list[str]:
+    if record["state"] in ("missing", "uninitialized"):
+        return [f"state    {record['state']} - run `wsp sync`", "", f"cd {path}"]
+    movement = "-" if record["ahead"] is None else f"+{record['ahead']} / -{record['behind']}"
+    lines = [
+        f"branch   {record['current_branch'] or sub.branch}",
+        f"head     {record['head'][:8]}  ({movement} vs origin/{sub.branch})",
+        f"state    {record['state']}",
+        f"url      {sub.url}",
+    ]
+    last = ws.out("log", "-1", "--format=%h %s (%cr)", cwd=path)
+    if last:
+        lines.append(f"last     {last}")
+    dirty = [line for line in ws.out("status", "--porcelain", cwd=path).splitlines() if line.strip()]
+    if dirty:
+        lines.append(f"changes  {len(dirty)} file(s)")
+        lines.extend(f"         {line}" for line in dirty[:10])
+        if len(dirty) > 10:
+            lines.append(f"         ... {len(dirty) - 10} more")
+    lines.extend(["", f"cd {path}"])
+    return lines
+
+
+def rich_show(sub: Sub, path: Path, lines: list[str]) -> int:
+    Console().print(
+        Panel("\n".join(lines), title=sub.path, subtitle=str(path), border_style="cyan")
+    )
+    return 0
+
+
 def show_submodule(ws: Workspace, name: str, git_args: list[str]) -> int:
     """`wsp <folder>`: a status card, or `wsp <folder> <git args>` run in that folder."""
     sub = ws.find(name)
@@ -847,32 +941,267 @@ def show_submodule(ws: Workspace, name: str, git_args: list[str]) -> int:
         return subprocess.run(["git", "-C", str(path), *git_args], check=False).returncode
 
     record = ws.inspect(sub)
+    lines = card_lines(ws, sub, record, path)
+    if RICH and sys.stdout.isatty():
+        return rich_show(sub, path, lines)
     print(f"{paint(sub.path, '1;36')}  {path}")
-    if record["state"] in ("missing", "uninitialized"):
-        print(f"  state    {record['state']} - run `wsp sync`")
-        return 0
-    movement = "-" if record["ahead"] is None else f"+{record['ahead']} / -{record['behind']}"
-    print(f"  branch   {record['current_branch'] or sub.branch}")
-    print(f"  head     {record['head'][:8]}  ({movement} vs origin/{sub.branch})")
-    print(f"  state    {record['state']}")
-    print(f"  url      {sub.url}")
-    last = ws.out("log", "-1", "--format=%h %s (%cr)", cwd=path)
-    if last:
-        print(f"  last     {last}")
-    dirty = [line for line in ws.out("status", "--porcelain", cwd=path).splitlines() if line.strip()]
-    if dirty:
-        print(f"  changes  {len(dirty)} file(s)")
-        for line in dirty[:10]:
-            print(f"           {line}")
-        if len(dirty) > 10:
-            print(f"           ... {len(dirty) - 10} more")
-    print()
-    print(f"  cd {path}")
+    for line in lines:
+        print(f"  {line}" if line else "")
     return 0
 
 
 def cmd_cd(ws: Workspace, args) -> int:
     print(ws.root / ws.find(args.name).path)
+    return 0
+
+
+# -------------------------------------------------------------------------- tui
+
+
+def _safe_addstr(screen, y: int, x: int, text: str, attr: int = 0) -> None:
+    import curses
+
+    height, width = screen.getmaxyx()
+    if y < 0 or y >= height or x < 0 or x >= width:
+        return
+    try:
+        screen.addstr(y, x, text[: max(0, width - x - 1)], attr)
+    except (curses.error, UnicodeEncodeError):
+        pass
+
+
+def _state_attr(curses, state: str) -> int:
+    if state == "clean":
+        return curses.color_pair(1)
+    if state in ("missing", "uninitialized"):
+        return curses.color_pair(3)
+    return curses.color_pair(2)
+
+
+class Tui:
+    def __init__(self, ws: Workspace) -> None:
+        self.ws = ws
+        self.records: list[dict] = []
+        self.index = 0
+        self.message = "r refresh · ? help · q quit"
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.records = self.ws.all_records()
+        self.index = min(self.index, max(0, len(self.records) - 1))
+
+    def run(self, screen) -> None:
+        import curses
+
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        screen.keypad(True)
+        try:
+            curses.start_color()
+            curses.use_default_colors()
+            curses.init_pair(1, curses.COLOR_GREEN, -1)
+            curses.init_pair(2, curses.COLOR_YELLOW, -1)
+            curses.init_pair(3, curses.COLOR_RED, -1)
+            curses.init_pair(4, curses.COLOR_CYAN, -1)
+        except curses.error:
+            pass
+        while True:
+            self.draw(screen)
+            key = screen.getch()
+            if key in (ord("q"), ord("Q")):
+                return
+            if key in (curses.KEY_DOWN, ord("j")):
+                self.index = min(self.index + 1, max(0, len(self.records) - 1))
+            elif key in (curses.KEY_UP, ord("k")):
+                self.index = max(0, self.index - 1)
+            elif key in (curses.KEY_HOME, ord("g")):
+                self.index = 0
+            elif key in (curses.KEY_END, ord("G")):
+                self.index = max(0, len(self.records) - 1)
+            elif key in (getattr(curses, "KEY_ENTER", 10), 10, 13):
+                self.detail(screen)
+            elif key == ord("u"):
+                self.update_selected()
+            elif key == ord("U"):
+                self.update_all()
+            elif key == ord("s"):
+                self.sync()
+            elif key == ord("d"):
+                self.doctor(screen)
+            elif key == ord("r"):
+                self.refresh()
+                self.message = "refreshed"
+            elif key == ord("?"):
+                self.help(screen)
+            elif key == curses.KEY_RESIZE:
+                pass
+
+    def draw(self, screen) -> None:
+        import curses
+
+        screen.erase()
+        height, width = screen.getmaxyx()
+        header = f" wsp {VERSION}  ·  {self.ws.root} "
+        _safe_addstr(screen, 0, 0, header.ljust(width - 1), curses.A_REVERSE | curses.A_BOLD)
+        if not self.records:
+            _safe_addstr(screen, 2, 2, "No submodules yet. Add one with: wsp add <url>")
+        else:
+            columns = f"{'  NAME':<26}{'BRANCH':<14}{'HEAD':<11}{'STATE':<16}{'AHEAD/BEHIND':>13}"
+            _safe_addstr(screen, 2, 0, columns, curses.A_BOLD)
+            visible = max(1, height - 6)
+            start = max(0, self.index - visible + 1)
+            for offset, record in enumerate(self.records[start : start + visible]):
+                row = start + offset
+                movement = "-"
+                if record["ahead"] is not None or record["behind"] is not None:
+                    movement = f"+{record['ahead']}/-{record['behind']}"
+                line = (
+                    f"{record['name'][:24]:<26}"
+                    f"{(record['current_branch'] or record['branch'])[:13]:<14}"
+                    f"{(record['head'][:8] or '-'):<11}"
+                    f"{record['state'][:15]:<16}"
+                    f"{movement:>13}"
+                )
+                attr = _state_attr(curses, record["state"])
+                if row == self.index:
+                    attr |= curses.A_REVERSE | curses.A_BOLD
+                _safe_addstr(screen, 3 + offset, 0, line, attr)
+        _safe_addstr(screen, height - 2, 0, self.message[: width - 1], curses.A_DIM)
+        footer = (
+            " ↑↓/jk move  enter details  u update  U all  s sync  d doctor  r refresh  ? help  q quit "
+        )
+        _safe_addstr(screen, height - 1, 0, footer.ljust(width - 1), curses.A_REVERSE)
+        screen.refresh()
+
+    def overlay(self, screen, title: str, lines: list[str]) -> None:
+        import curses
+
+        scroll = 0
+        while True:
+            screen.erase()
+            height, width = screen.getmaxyx()
+            visible = max(1, height - 6)
+            chunk = lines[scroll : scroll + visible]
+            box_width = max(
+                20,
+                min(max([len(line) for line in chunk] + [len(title) + 4, 44]), width - 2),
+            )
+            x = max(0, (width - box_width) // 2)
+            y = 1
+            border = curses.color_pair(4) | curses.A_BOLD
+            _safe_addstr(screen, y, x, "┌" + "─" * (box_width - 2) + "┐", border)
+            _safe_addstr(screen, y, x + 2, f" {title} ", border)
+            for offset in range(visible):
+                line = chunk[offset] if offset < len(chunk) else ""
+                _safe_addstr(screen, y + 1 + offset, x, "│", border)
+                _safe_addstr(screen, y + 1 + offset, x + 2, line[: box_width - 4])
+                _safe_addstr(screen, y + 1 + offset, x + box_width - 1, "│", border)
+            _safe_addstr(screen, y + visible + 1, x, "└" + "─" * (box_width - 2) + "┘", border)
+            _safe_addstr(
+                screen,
+                height - 1,
+                0,
+                " ↑↓/jk scroll  q/esc/enter close ".ljust(width - 1),
+                curses.A_REVERSE,
+            )
+            screen.refresh()
+            key = screen.getch()
+            if key in (ord("q"), 27, 10, 13):
+                return
+            if key in (curses.KEY_DOWN, ord("j")):
+                scroll = min(scroll + 1, max(0, len(lines) - 1))
+            elif key in (curses.KEY_UP, ord("k")):
+                scroll = max(0, scroll - 1)
+
+    def detail(self, screen) -> None:
+        if not self.records:
+            return
+        sub = self.ws.submodules()[self.index]
+        record = self.records[self.index]
+        lines = card_lines(self.ws, sub, record, self.ws.root / sub.path)
+        self.overlay(screen, sub.path, lines)
+
+    def help(self, screen) -> None:
+        self.overlay(
+            screen,
+            "keys",
+            [
+                "j / ↓      next project",
+                "k / ↑      previous project",
+                "g / G      first / last",
+                "enter      details for the selected project",
+                "u          update the selected project",
+                "U          update every project",
+                "s          sync submodules (init + checkout)",
+                "d          run wsp doctor",
+                "r          refresh the list",
+                "?          this help",
+                "q          quit",
+            ],
+        )
+
+    def update_selected(self) -> None:
+        if not self.records:
+            return
+        sub = self.ws.submodules()[self.index]
+        self.message = f"updating {sub.path} ..."
+        try:
+            state, detail = update_one(self.ws, sub, stash=True)
+            self.message = f"{sub.path}: {state} {detail}".strip()
+        except WspError as error:
+            self.message = f"{sub.path}: {error}"
+        self.refresh()
+
+    def update_all(self) -> None:
+        if not self.records:
+            return
+        total = len(self.records)
+        for number, sub in enumerate(self.ws.submodules(), 1):
+            self.message = f"updating {sub.path} ({number}/{total}) ..."
+            try:
+                update_one(self.ws, sub, stash=True)
+            except WspError:
+                pass
+        self.message = f"updated {total} project(s)"
+        self.refresh()
+
+    def sync(self) -> None:
+        self.message = "syncing submodules ..."
+        try:
+            self.ws.write("submodule", "sync", "--recursive")
+            self.ws.write("submodule", "update", "--init", "--recursive")
+            self.message = "submodules synchronised"
+        except WspError as error:
+            self.message = str(error)
+        self.refresh()
+
+    def doctor(self, screen) -> None:
+        env = {**os.environ, "NO_COLOR": "1"}
+        proc = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--root", str(self.ws.root), "doctor"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        text = (proc.stdout + proc.stderr).strip().splitlines() or ["doctor produced no output"]
+        self.overlay(screen, "wsp doctor", text)
+
+
+def cmd_tui(ws: Workspace, args) -> int:
+    if not sys.stdout.isatty() or os.environ.get("TERM", "") in ("", "dumb"):
+        info("not a terminal; showing the status table")
+        return cmd_status(ws, argparse.Namespace(names=[], json=False))
+    try:
+        import curses
+    except ImportError:
+        info("curses is not available; showing the status table")
+        return cmd_status(ws, argparse.Namespace(names=[], json=False))
+    try:
+        curses.wrapper(Tui(ws).run)
+    except KeyboardInterrupt:
+        pass
     return 0
 
 
@@ -1012,6 +1341,13 @@ def cmd_upgrade(ws: Workspace, args) -> int:
         newer = version_key(upstream_version) > version_key(VERSION)
 
         if args.check:
+            if args.json:
+                print(
+                    json.dumps(
+                        {"current": VERSION, "latest": upstream_version, "update": newer}
+                    )
+                )
+                return 1 if newer else 0
             if newer:
                 print(f"update available: {VERSION} -> {upstream_version}")
                 return 1
@@ -1187,12 +1523,20 @@ def customize_readme(ws: Workspace) -> None:
 
     if origin:
         text, count = re.subn(
-            r"(<!-- CLONE_URL_START -->).*?(<!-- CLONE_URL_END -->)",
-            lambda match: f"{match.group(1)}git clone --recursive {origin}{match.group(2)}",
+            r"<!-- CLONE_URL_START -->.*?<!-- CLONE_URL_END -->",
+            lambda match: f"```bash\ngit clone --recursive {origin}\n```",
             text,
             flags=re.S,
         )
         changed |= bool(count)
+        folder = origin.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        for placeholder, value in (
+            ("<your-workspace-url>", origin),
+            ("<your-workspace-folder>", folder),
+        ):
+            if placeholder in text:
+                text = text.replace(placeholder, value)
+                changed = True
     if email:
         new_text = text.replace(
             'ssh-keygen -t ed25519 -C "your-email@example.com"', f'ssh-keygen -t ed25519 -C "{email}"'
@@ -1391,6 +1735,9 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
 
+    tui = cmd_parser("tui", help="interactive dashboard: browse, update, sync, doctor")
+    tui.set_defaults(func=cmd_tui)
+
     listing = cmd_parser("list", help="print submodule names")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--urls", action="store_true")
@@ -1465,6 +1812,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     upgrade = cmd_parser("upgrade", help="update the tool from the template repository")
     upgrade.add_argument("--check", action="store_true", help="exit 1 when a newer version exists")
+    upgrade.add_argument("--json", action="store_true", help="machine-readable --check output")
     upgrade.add_argument("--source", help="template repository (default: the published template)")
     upgrade.add_argument("--ref", help="branch or tag to install (default: main)")
     upgrade.add_argument("--force", action="store_true", help="overwrite local edits, keeping a backup")
@@ -1483,6 +1831,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {
     "status",
+    "tui",
     "list",
     "add",
     "remove",

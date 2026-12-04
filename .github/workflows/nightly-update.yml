@@ -9,9 +9,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nightly-update
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       # Checkout repository and submodules using SSH
@@ -52,9 +57,19 @@ jobs:
           chmod +x bin/wsp
           ./bin/wsp update --ci
 
+      # Verify the result before reporting
+      - name: Verify the workspace
+        run: |
+          ./bin/wsp tree --check
+          ./bin/wsp doctor
+
       # Generate summary output
       - name: Summary
         if: always()
         run: |
           echo "## Nightly Update - $(date -u '+%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
+          ./bin/wsp --version >> $GITHUB_STEP_SUMMARY || true
           ./bin/wsp status >> $GITHUB_STEP_SUMMARY || true
+          echo '```json' >> $GITHUB_STEP_SUMMARY
+          ./bin/wsp doctor --json >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY

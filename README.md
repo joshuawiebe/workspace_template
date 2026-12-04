@@ -1,221 +1,279 @@
-# Workspace <!-- TEMPLATE_START -->Template<!-- TEMPLATE_END --> - one clone, all your repos
+<div align="center">
+
+# wsp
+
+**One workspace. Every project. One command.**
+
+`wsp` turns a Git super-repo full of submodules into a workspace you can clone on every machine. It shows the state of every project at a glance, fast-forwards them safely, keeps `.gitmodules` and the README tree in sync, and updates itself from this template.
+
+[![CI](https://github.com/joshuawiebe/workspace_template/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/joshuawiebe/workspace_template/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/joshuawiebe/workspace_template?color=blue)](https://github.com/joshuawiebe/workspace_template/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Platform: Linux | macOS](https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey)](https://github.com/joshuawiebe/workspace_template)
+[![GitHub template](https://img.shields.io/badge/GitHub-template-2ea44f?logo=github)](https://github.com/joshuawiebe/workspace_template/generate)
+
+[Quick start](#quick-start) · [TUI](#interactive-dashboard) · [Commands](#commands) · [Upgrade](#keeping-wsp-up-to-date) · [Multi-device](#multi-device-workflow) · [Nightly CI](#nightly-cicd)
+
+</div>
+
+---
+
+## Contents
+
+- [What is wsp?](#what-is-wsp)
+- [Why this exists](#why-this-exists)
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Interactive dashboard](#interactive-dashboard)
+- [Commands](#commands)
+- [Folder shortcuts](#folder-shortcuts)
+- [Keeping `wsp` up to date](#keeping-wsp-up-to-date)
+- [Multi-device workflow](#multi-device-workflow)
+- [Nightly CI/CD](#nightly-cicd)
+- [Branches and releases](#branches-and-releases)
+- [SSH key setup](#ssh-key-setup)
+- [Troubleshooting & FAQ](#troubleshooting--faq)
+- [Contributing](#contributing)
+- [License](#license)
+- [File tree](#file-tree)
+
+## What is wsp?
 
 <!-- TEMPLATE_START -->
-A GitHub template for a Git super-repo built on submodules. Every project keeps
-its own history and release cycle; the workspace records the commit each one is
-on. One command, `wsp`, does the rest.
+This repository is a **GitHub template** for a workspace built on Git submodules. Create your own copy, clone it once, and every project you add lives in one place with its own history.
 <!-- TEMPLATE_END -->
 
-```bash
-wsp status                  # every submodule: branch, head, state
-wsp status homelab          # status card for one project
-wsp homelab                 # cd into it (after shell-init)
-wsp homelab log --oneline   # any git command, run in that project
-wsp update                  # fast-forward everything, commit the bumps
-wsp upgrade                 # update wsp from the template repository
-```
+`wsp` is the one command that manages it. It answers "what is the state of every project?", fast-forwards them without losing local work, keeps `.gitmodules` and the README tree correct, and updates the tool itself from this template. It needs Python 3.11+ and Git; everything else is optional.
+
+> **GitHub description** — paste this into the repository **About** box:
+>
+> One-command manager for a Git submodule workspace: status, add, update, sync, a TUI, and self-upgrade. Clone once, keep every project in one place across all your devices.
+
+**Tagline:** One workspace. Every project. One command.
+
+## Why this exists
+
+A submodule workspace is a great idea with a bad user interface. Git gives you `submodule foreach`, `submodule update --remote`, and a `.gitmodules` file; it does not give you a dashboard, safe fast-forwards, or a way to keep the README tree honest.
+
+`wsp` is that missing layer. It is deliberately small: one Python file, standard library only, no service, no database, no account. Add optional `rich` and you get nicer tables; add the shell hook and `wsp <folder>` becomes a real `cd`.
+
+## Features
+
+| | |
+|---|---|
+| **One command** | `wsp status`, `add`, `remove`, `update`, `sync`, `tree`, `doctor`, `exec`, `path`, `cd`, `tui`, `upgrade` |
+| **Interactive dashboard** | `wsp tui` — arrow keys, project details, update, sync and doctor without leaving the terminal |
+| **Safe updates** | Dirty submodules are stashed and restored; feature branches and detached HEADs are reported, never switched |
+| **Quiet history** | `ignore = all` keeps pointer drift out of `git status`; `wsp status` is the dashboard |
+| **Self-upgrade** | `wsp upgrade` pulls the latest tool from this template, keeps your edits, and resolves conflicts as `<file>.wsp-new` |
+| **Multi-device** | Clone on every machine, `wsp sync` after a pull, optional weekly upgrade timer |
+| **Zero dependencies** | Python 3.11+ and Git. `rich` is optional for prettier tables |
+| **Tests on `dev`** | 51 tests against real temporary Git repositories; `main` stays clean for users |
 
 ## Quick start
 
 <!-- TEMPLATE_START -->
-1. Click **Use this template** on GitHub to create your own workspace.
-2. Clone it:
-   ```bash
-   <!-- CLONE_URL_START -->git clone --recursive <your-workspace-url><!-- CLONE_URL_END -->
-   cd workspace
-   ```
-3. Install the CLI:
-   ```bash
-   ./install.sh --setup
-   ```
-4. Optional: make `wsp <folder>` jump into a project:
-   ```bash
-   eval "$(wsp shell-init)"      # add to ~/.bashrc or ~/.zshrc
-   ```
-5. Check everything:
-   ```bash
-   wsp doctor
-   ```
+### 1. Create your workspace
+
+Click **[Use this template](https://github.com/joshuawiebe/workspace_template/generate)** → **Create a new repository**.
 <!-- TEMPLATE_END -->
 
-Prefer no install step? `./bin/wsp` works in place, and every command accepts
-`--root <checkout>`.
+### 2. Clone it
 
----
+<!-- CLONE_URL_START -->
+```bash
+git clone --recursive <your-workspace-url>
+```
+<!-- CLONE_URL_END -->
 
-## The `wsp` CLI
+### 3. Install the CLI
+
+```bash
+cd <your-workspace-folder>
+./install.sh --setup
+```
+
+`./bin/wsp` works without installing. `./install.sh --rich` adds nicer tables.
+
+### 4. Optional: jump into projects
+
+```bash
+eval "$(wsp shell-init)"      # add to ~/.bashrc or ~/.zshrc
+```
+
+### 5. Look around
+
+```bash
+wsp doctor
+wsp tui
+```
+
+Already have a checkout? Run `./bin/wsp --root <checkout> doctor`; every command accepts `--root`.
+
+## Interactive dashboard
+
+`wsp tui` is a keyboard-driven view of the whole workspace. It uses the Python standard library (`curses`), so it works with no extra packages.
+
+```text
+┌ wsp 1.1.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
+│  NAME          BRANCH     HEAD      STATE        AHEAD/BEHIND             │
+│> api           main       a1b2c3d   clean        +0/-0                    │
+│  web           main       9f8e7d6   dirty        +1/-2                    │
+│  docs          main       -         missing      -                        │
+└ ↑↓/jk move · enter details · u update · U all · s sync · d doctor · q quit ┘
+```
+
+| Key | Action |
+|---|---|
+| `j` / `↓`, `k` / `↑` | Move the selection |
+| `g` / `G` | First / last project |
+| `Enter` | Details: branch, head, last commit, dirty files |
+| `u` | Update the selected project |
+| `U` | Update every project |
+| `s` | Sync submodules (init + checkout) |
+| `d` | Run `wsp doctor` inside a scrollable panel |
+| `r` | Refresh |
+| `?` | Key help |
+| `q` | Quit |
+
+When stdout is not a terminal, `wsp tui` prints the status table instead, so it is safe in scripts and CI.
+
+## Commands
 
 | Command | What it does |
 |---|---|
 | `wsp status [name...] [--json]` | Table of submodules; a status card when exactly one name is given |
+| `wsp tui` | Interactive dashboard |
 | `wsp list [--urls\|--paths\|--json]` | Names, URLs or absolute paths |
 | `wsp add <url> [path]` | Add a submodule. `--branch main`, `--commit`, `--push`, `--sign`, `-m MSG`. Prompts for the URL when omitted |
-| `wsp remove <name>` | Deinit, `git rm`, drop `.git/modules` cache and the folder. `--force` discards local changes |
+| `wsp remove <name>` | Deinit, `git rm`, drop the cache and the folder. `--force` discards local changes |
 | `wsp update [name...]` | Fast-forward each submodule, stage the pointer bumps, commit and push. `--no-pull`, `--no-push`, `--no-stash`, `--normalize-only`, `--ci` |
 | `wsp sync` | `git submodule sync` + `update --init --recursive`, then check out the configured branch and pull |
-| `wsp tree [--check]` | Regenerate the README file tree; `--check` exits 1 when it is stale |
+| `wsp tree [--check]` | Regenerate the README file tree; `--check` exits 1 when stale |
 | `wsp doctor [--json] [--strict]` | Preflight checks; exit 1 on a failure, `--strict` also fails on warnings |
 | `wsp exec [--only NAME] -- <cmd>` | Run a command in every submodule |
 | `wsp path <name>` | Print a submodule's absolute path |
-| `wsp show <name> [git args...]` | Status card, or run git there (same as `wsp <name>`) |
-| `wsp cd <name>` | Print a path: `cd "$(wsp cd NAME)"` |
+| `wsp show <name> [git args...]` | Status card, or run Git there (same as `wsp <name>`) |
+| `wsp cd <name>` | Print a path: `cd "$(wsp cd <name>)"` |
 | `wsp shell-init` | Print the `wsp <folder>` shell function for `eval` |
 | `wsp convert-ssh` | Rewrite GitHub HTTPS remotes (workspace, `.gitmodules`, submodules) to SSH |
 | `wsp init [--customize]` | Initialise a fresh clone and record the upgrade baseline |
-| `wsp upgrade` | Update the tool from the template repository. `--check`, `--dry-run`, `--force`, `--source`, `--ref`, `--quiet` |
+| `wsp upgrade` | Update the tool from the template repository. `--check`, `--json`, `--dry-run`, `--force`, `--source`, `--ref`, `--quiet` |
 
-Global flags: `--root DIR`, `--dry-run` (print mutations, change nothing),
-`-v` (print every git command), `--version`. They work before or after the
-command name.
+Global flags: `--root DIR`, `--dry-run` (print mutations, change nothing), `-v` (print every Git command), `--version`. They work before or after the command name.
 
-### Folder shortcuts
+## Folder shortcuts
 
-The first argument can be a folder name instead of a command. A unique prefix
-works too:
+Set a variable so the examples read naturally; replace it with any folder or unique prefix in your workspace.
 
 ```bash
-wsp homelab                 # cd into homelab/ (needs shell-init)
-wsp status homelab          # status card: branch, head, last commit, dirty files
-wsp homelab log --oneline -5   # git runs in homelab/
-wsp homelab status             # same as: git -C homelab status
-wsp home                    # unique prefix, resolved for you
-wsp cd homelab              # prints the path, for scripts
+submodule=my-project
+
+wsp status "$submodule"          # status card: branch, head, last commit, dirty files
+wsp "$submodule"                 # cd into it (needs shell-init)
+wsp "$submodule" log --oneline -5   # any Git command, run in that folder
+wsp "$submodule" status             # git status there
+wsp cd "$submodule"              # prints the path, for scripts
 ```
 
-A program cannot change its parent shell's directory, so the jump needs a small
-shell function:
+A program cannot change its parent shell's directory, so the jump needs a small function:
 
 ```bash
 eval "$(wsp shell-init)"     # add to ~/.bashrc or ~/.zshrc
-wsp homelab                  # cd into the submodule
+wsp "$submodule"             # cd
 wsp status                   # everything else passes through
 ```
 
-Without shell integration, `wsp homelab` prints the status card instead.
-`./install.sh --shell-init` appends the eval line for you.
+Without shell integration, `wsp "$submodule"` prints the status card. `./install.sh --shell-init` appends the eval line for you.
 
-### Keeping `wsp` up to date
+## Keeping `wsp` up to date
 
 The CLI ships inside this repository, so updates arrive with the template:
 
 ```bash
 wsp upgrade --check      # is a newer version available? exit 1 when yes
 wsp upgrade              # update the managed files
+wsp upgrade --json       # machine-readable check: {"current": ..., "latest": ..., "update": true}
 wsp upgrade --dry-run    # show the plan, change nothing
 wsp upgrade --force      # overwrite local edits, keeping a backup
 ```
 
 How it works:
 
-1. Fetches the template repository (default `joshuawiebe/workspace_template`;
-   override with `--source`, `--ref` or `WSP_UPSTREAM`).
+1. Fetches the template repository (default `joshuawiebe/workspace_template`; override with `--source`, `--ref` or `WSP_UPSTREAM`).
 2. Reads `VERSION` from the fetched `bin/wsp` and compares it with the local one.
-3. Updates only the managed files: `bin/wsp`, `install.sh`,
-   `completions/wsp.bash`.
-4. Keeps your edits. `.wsp-upstream.json` records a hash of each managed file at
-   the last sync; if a file was changed locally and upstream also changed it, the
-   upstream copy is written as `<file>.wsp-new` and reported. `--force` backs up
-   the local file under `.wsp-backup/` and overwrites it.
+3. Updates only the managed files: `bin/wsp`, `install.sh`, `completions/wsp.bash`.
+4. Keeps your edits. `.wsp-upstream.json` records a hash of each managed file at the last sync; if a file was changed locally and upstream also changed it, the upstream copy is written as `<file>.wsp-new` and reported. `--force` backs up the local file under `.wsp-backup/` and overwrites it.
 
-`wsp init` seeds `.wsp-upstream.json` on a fresh clone, so the first upgrade can
-tell an untouched file from an edited one.
+`wsp init` seeds `.wsp-upstream.json` on a fresh clone, so the first upgrade can tell an untouched file from an edited one.
 
-To run the check automatically, install the weekly timer:
+### Automatic upgrades
 
 ```bash
-./install.sh --upgrade-timer      # systemd user timer, Mondays
+./install.sh --upgrade-timer      # weekly systemd user timer
 ```
 
-or add a cron entry:
+On a system without a systemd user session, the installer prints a cron line:
 
 ```cron
 0 4 * * 1 /usr/local/bin/wsp upgrade --quiet
 ```
 
-### What `wsp update` does, exactly
+The timer runs `wsp upgrade --quiet`; errors and conflicts still go to stderr, so the journal or cron mail keeps them.
 
-1. Sorts and normalises `.gitmodules`, then regenerates the README tree.
-2. Pulls the workspace with `--ff-only` (warns instead of failing when offline).
-3. For each submodule: fetches the configured branch and fast-forwards **only**
-   when that branch is checked out. Dirty work is stashed and restored. A
-   feature branch or detached HEAD is reported and left untouched.
-4. Stages the new pointers, commits (`chore: bump a, b to latest upstream`) and
-   pushes unless `--no-push`. `--ci` disables stashing and is what the nightly
-   workflow uses.
+### Nicer output
 
-`--dry-run` prints the same plan without touching the working tree.
-
-### Adding a project
+`rich` is optional. Install it into a user-local vendor directory; the CLI picks it up automatically:
 
 ```bash
-wsp add git@github.com:you/project.git
-wsp add git@github.com:you/project.git project --branch main --commit
+./install.sh --rich
 ```
 
-The CLI adds the submodule, sets `ignore = all`, sorts `.gitmodules`,
-regenerates the README tree and stages everything. `--commit` commits,
-`--push` commits and pushes.
+Without it, every command still works with plain ANSI output.
 
-### Removing a project
+## Multi-device workflow
+
+The workspace is the source of truth, and every device gets its own clone.
 
 ```bash
-wsp remove project            # refuses if the working tree is dirty
-wsp remove project --force    # discard local changes
-wsp remove project --commit
+# on a new machine
+git clone --recursive <your-workspace-url>
+cd <your-workspace-folder>
+./install.sh --setup
+eval "$(wsp shell-init)"
 ```
 
-### Running something everywhere
+Daily flow on any device:
 
 ```bash
-wsp exec -- git status --short
-wsp exec --only nextcloud -- git log --oneline -3
-cd "$(wsp path nextcloud)"
+git pull                 # pointer bumps from other devices or nightly CI
+wsp sync                 # check out the new commits in every submodule
+wsp status               # see what changed
+wsp tui                  # or browse and update interactively
 ```
 
-### Normalising `.gitmodules`
+- **Pointer bumps** happen in the super-repo. `wsp update` pulls first, stashes dirty submodules, fast-forwards, restores, then commits and pushes the new pointers.
+- **Feature branches** are never switched under you. `wsp update` reports them and moves on.
+- **Nightly CI** commits pointer bumps on `main`; each device gets them with a normal `git pull` followed by `wsp sync`.
+- **Upgrades** are per clone. Run `wsp upgrade` (or install the timer) on each device; the vendor `rich` install lives outside the repo and survives.
+- **SSH keys** are per device. Add each public key to GitHub and use SSH URLs (`wsp convert-ssh`).
 
-```bash
-wsp update --normalize-only
-```
+## Nightly CI/CD
 
-Entries are rebuilt with ASCII/C-locale ordering, tabs, and the required
-`path`, `url`, `branch` and `ignore` fields. Unknown keys are preserved.
+`.github/workflows/nightly-update.yml` runs at **02:00 UTC**:
 
----
+- Checks out the workspace and every submodule with `SSH_PRIVATE_KEY`
+- Runs `./bin/wsp update --ci`: fast-forwards, commits the pointer bumps, pushes
+- Writes `wsp status` to the workflow summary
 
-## SSH Key Setup
+Setup:
 
-All automation expects SSH URLs (`git@github.com:...`).
+1. Push the workspace to GitHub.
+2. Settings → Secrets and variables → Actions → add `SSH_PRIVATE_KEY` (a key with access to every submodule).
+3. Run the workflow once from the Actions tab to confirm.
 
-### Generate a key (if you don't have one)
-```bash
-ssh-keygen -t ed25519 -C "your-email@example.com"
-```
-
-### Add it to GitHub
-1. `cat ~/.ssh/id_ed25519.pub`
-2. GitHub → Settings → SSH and GPG keys → New SSH key → paste → save
-
-### Verify
-```bash
-ssh -T git@github.com
-# Hi username! You've successfully authenticated...
-```
-
-### Convert existing HTTPS remotes
-```bash
-wsp convert-ssh
-```
-
-| Protocol | URL format |
-|----------|-----------|
-| SSH | `git@github.com:username/repo.git` |
-| HTTPS | `https://github.com/username/repo.git` |
-
-The CLI works with either; `convert-ssh` is for people who want key-based auth
-everywhere.
-
----
+The workflow is safe for multiple devices: it only moves submodule pointers, and a device that pulls afterwards gets the same commits. If you also push pointer bumps from a device, the next nightly run fast-forwards on top.
 
 ## Branches and releases
 
@@ -227,120 +285,110 @@ everywhere.
 Tests run only on `dev`:
 
 ```bash
+git switch dev
 python3 -m unittest discover -s tests
 ```
 
-Shipping a release runs the suite, builds a product tree with the dev-only paths
-removed, commits it to `main`, tags it and pushes:
+Shipping a release runs the suite, builds a product tree with the dev-only paths removed, commits it to `main`, tags it and pushes:
 
 ```bash
 python3 tests/release.py --version 1.1.0
 python3 tests/release.py --version 1.1.0 --pr      # open a release PR instead
 ```
 
-`tests/release.py` refuses to run on a dirty tree, from another branch, or when
-the suite fails. The release commit never contains `tests/` or the test
-workflow, so `main` stays clean for people who clone it.
+`tests/release.py` refuses a dirty tree, the wrong branch or failing tests. The release commit never contains `tests/` or the test workflow, so `main` stays clean for people who clone it.
 
----
+## SSH key setup
 
-## Automated nightly updates
-
-GitHub Actions runs at **02:00 UTC**:
-
-* `.github/workflows/nightly-update.yml` calls `./bin/wsp update --ci`
-* Submodules are fast-forwarded, pointer bumps committed and pushed
-* `wsp status` is written to the workflow summary
-
-Setup:
-1. Push the workspace to GitHub
-2. Settings → Secrets and variables → Actions → add `SSH_PRIVATE_KEY`
-3. Run it manually once from the Actions tab if you like
-
----
-
-## Architecture
-
-* **`bin/wsp`** - the whole CLI: one file, Python 3.11+, no dependencies
-* **`install.sh`** - links `wsp` into PATH, installs completion, optional shell
-  hook and weekly upgrade timer
-* **`completions/wsp.bash`** - bash completion for commands, submodules and flags
-* **`tests/`** - dev-only suite against real temporary git repositories, no
-  mocks, no network
-* **`tests/release.py`** - dev-only release helper
-
----
-
-## Troubleshooting & Useful Commands
-
-### Useful git commands
+All automation expects SSH URLs (`git@github.com:...`).
 
 ```bash
-git submodule status --recursive
-git submodule foreach '<command>'
-git submodule update --remote <folder>
-git config --file .gitmodules --list
+ssh-keygen -t ed25519 -C "your-email@example.com"
+cat ~/.ssh/id_ed25519.pub
 ```
+
+Add the public key at GitHub → **Settings → SSH and GPG keys → New SSH key**, then verify:
+
+```bash
+ssh -T git@github.com
+# Hi username! You've successfully authenticated...
+```
+
+Convert existing HTTPS remotes in the workspace, `.gitmodules` and every submodule:
+
+```bash
+wsp convert-ssh
+```
+
+| Protocol | URL format |
+|---|---|
+| SSH | `git@github.com:username/repo.git` |
+| HTTPS | `https://github.com/username/repo.git` |
+
+## Troubleshooting & FAQ
+
+### `wsp <folder>` prints a card instead of changing directory
+
+A process cannot `cd` its parent shell. Add the shell hook:
+
+```bash
+eval "$(wsp shell-init)"
+```
+
+Then `wsp <folder>` jumps, while `wsp status`, `wsp update` and the rest pass through.
+
+### `wsp upgrade` kept my file
+
+That is deliberate: both you and the template changed it. Compare with `<file>.wsp-new`, then merge by hand or re-run with `--force` (the old file is copied to `.wsp-backup/` first).
 
 ### `wsp doctor` says a pinned commit is missing
 
-The workspace records a commit that no longer exists upstream (a force-push or
-a deleted branch). Fix the submodule by hand:
+The workspace records a commit that no longer exists upstream (a force-push or a deleted branch). Fix the submodule by hand:
 
 ```bash
-git -C <submodule> fetch origin main
-git -C <submodule> reset --hard origin/main
+git -C "$submodule" fetch origin main
+git -C "$submodule" reset --hard origin/main
 wsp update --no-pull
 ```
 
 ### Lost uncommitted changes after `wsp update`?
 
 ```bash
-git -C <submodule> stash list
-git -C <submodule> stash pop
+git -C "$submodule" stash list
+git -C "$submodule" stash pop
 ```
 
 Stashes are named `wsp-update-backup-<submodule>`.
 
-### `wsp upgrade` kept my file
+### The nightly workflow fails
 
-That is deliberate: both you and the template changed it. Compare with
-`<file>.wsp-new`, then either merge by hand or re-run with `--force` (the old
-file is copied to `.wsp-backup/` first).
+- Is `SSH_PRIVATE_KEY` set in repository secrets?
+- Does the key have access to every submodule?
+- Are the URLs SSH (`git@github.com:...`)? Run `wsp convert-ssh`.
+- If the key is not a signing key, remove `commit.gpgsign` from the workflow.
 
-### Merge conflicts in the workspace
+### Is there a package (pip, npm, Homebrew)?
 
-```bash
-git pull --rebase origin main
-# resolve, then
-wsp status
-```
+No. The template is the distribution: one clone gives you the CLI, the workflow and the docs. That keeps the workspace self-contained and the upgrade path in one place. `rich` is the only optional extra.
 
-### GitHub Actions failing?
+### Does it work on Windows?
 
-* Is `SSH_PRIVATE_KEY` set in repository secrets?
-* Does the key have access to every submodule?
-* Are the URLs SSH (`git@github.com:...`)? Run `wsp convert-ssh`.
+Use WSL or Git Bash. The curses dashboard needs a real terminal; on Windows it falls back to the status table.
 
----
+## Contributing
 
-## Optional Configuration
+Work on `dev`:
 
 ```bash
-# Suppress submodule status in git status
-git config status.submoduleSummary false
-
-# Ignore submodule diffs
-git config diff.ignoreSubmodules all
+git switch dev
+python3 -m unittest discover -s tests
 ```
 
----
+The suite uses real temporary Git repositories, no mocks and no network. When a change is ready, run `python3 tests/release.py --version X.Y.Z` to ship it to `main`.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
----
 
 ## File Tree
 
@@ -359,7 +407,3 @@ workspace/
 ├─ install.sh                # link wsp into PATH, install completion
 └─ README.md                 # this file
 ```
-
----
-
-Happy coding! Clone once, access everything.

@@ -18,7 +18,7 @@ _wsp() {
   local cur prev
   cur=${COMP_WORDS[COMP_CWORD]}
   prev=${COMP_WORDS[COMP_CWORD-1]}
-  local commands="status list add remove update sync tree doctor exec path show cd shell-init convert-ssh init upgrade"
+  local commands="status tui list add remove update sync tree doctor exec path show cd shell-init convert-ssh init upgrade"
 
   case "$prev" in
     wsp) COMPREPLY=($(compgen -W "$commands $(_wsp_modules) --root --verbose --dry-run" -- "$cur")); return 0 ;;
