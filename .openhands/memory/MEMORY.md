@@ -78,6 +78,6 @@
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
 - v1.2.0 local state: `dev` has the feature commits; local `main` is the release commit
-  `eb842e8` with tag `v1.2.0`. Remote is still `dev de7b85b` / `main v1.0.0` because the
+  `a7c8a08` with tag `v1.2.0`. Remote is still `dev de7b85b` / `main v1.0.0` because the
   available credential can read but not push. Re-auth, push `dev`, then push `main` and
   the tag.
