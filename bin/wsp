@@ -896,7 +896,9 @@ def normalize_url(url: str) -> str:
     value = url.strip().casefold().rstrip("/")
     if value.endswith(".git"):
         value = value[:-4]
-    return value.replace("git@github.com:", "https://github.com/")
+    return value.replace("ssh://git@github.com/", "https://github.com/").replace(
+        "git@github.com:", "https://github.com/"
+    )
 
 
 def select_repos(
