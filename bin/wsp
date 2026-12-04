@@ -966,7 +966,7 @@ def _safe_addstr(screen, y: int, x: int, text: str, attr: int = 0) -> None:
         return
     try:
         screen.addstr(y, x, text[: max(0, width - x - 1)], attr)
-    except curses.error:
+    except (curses.error, UnicodeEncodeError):
         pass
 
 
