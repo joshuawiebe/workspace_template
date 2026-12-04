@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "bin" / "wsp"
 ROOT = CLI.parents[1]
+CURRENT = re.search(r'VERSION = "([^"]+)"', CLI.read_text()).group(1)
 
 README = """# Workspace
 
@@ -141,6 +143,19 @@ class BasicsTests(WspTestCase):
     def test_list_json_is_empty(self):
         result = self.wsp("list", "--json")
         self.assertEqual(json.loads(result.stdout), [])
+
+
+class TuiTests(WspTestCase):
+    def test_tui_falls_back_to_the_table_without_a_terminal(self):
+        self.box.add(self.ws)
+        result = self.wsp("tui")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NAME", result.stdout)
+
+    def test_help_lists_the_tui(self):
+        result = self.wsp("--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tui", result.stdout)
 
 
 class AddTests(WspTestCase):
@@ -375,9 +390,15 @@ CUSTOMIZE_README = """# Workspace <!-- TEMPLATE_START -->Template<!-- TEMPLATE_E
 template text that should disappear
 <!-- TEMPLATE_END -->
 
-<!-- CLONE_URL_START -->git clone --recursive <your-workspace-url><!-- CLONE_URL_END -->
+<!-- CLONE_URL_START -->
+```bash
+git clone --recursive <your-workspace-url>
+```
+<!-- CLONE_URL_END -->
 
 ssh-keygen -t ed25519 -C "your-email@example.com"
+
+cd <your-workspace-folder>
 
 git@github.com:username/repo.git
 https://github.com/username/repo.git
@@ -402,6 +423,9 @@ class CustomizeTests(WspTestCase):
         self.assertIn("git clone --recursive git@github.com:me/myrepo.git", text)
         self.assertIn('ssh-keygen -t ed25519 -C "test@example.com"', text)
         self.assertIn("git@github.com:me/myrepo.git", text)
+        self.assertIn("cd myrepo", text)
+        self.assertNotIn("<your-workspace-url>", text)
+        self.assertNotIn("<your-workspace-folder>", text)
         self.assertNotIn("template text", text)
         self.assertNotIn("username/repo", text)
 
@@ -427,7 +451,7 @@ class UpgradeTests(WspTestCase):
         path = self.make_repo("upstream")
         (path / "bin").mkdir()
         (path / "bin" / "wsp").write_text(
-            CLI.read_text().replace('VERSION = "1.0.0"', f'VERSION = "{version}"', 1)
+            re.sub(r'VERSION = "[^"]+"', f'VERSION = "{version}"', CLI.read_text(), count=1)
         )
         (path / "install.sh").write_text(f"#!/usr/bin/env bash\n# {marker}\n")
         (path / "completions").mkdir()
@@ -447,10 +471,15 @@ class UpgradeTests(WspTestCase):
         shutil.copy2(self.ws / "completions" / "wsp.bash", path / "completions" / "wsp.bash")
         self.box.git("add", "-A", cwd=path)
         self.box.git("commit", "-m", "v1", cwd=path)
-        self.box.git("tag", "-a", "v1.0.0", "-m", "v1.0.0", cwd=path)
+        self.box.git("tag", "-a", f"v{CURRENT}", "-m", f"v{CURRENT}", cwd=path)
         (path / "install.sh").write_text("#!/usr/bin/env bash\n# newer\n")
         (path / "bin" / "wsp").write_text(
-            (path / "bin" / "wsp").read_text().replace('VERSION = "1.0.0"', 'VERSION = "1.1.0"', 1)
+            re.sub(
+                r'VERSION = "[^"]+"',
+                'VERSION = "9.9.9"',
+                (path / "bin" / "wsp").read_text(),
+                count=1,
+            )
         )
         self.box.git("add", "-A", cwd=path)
         self.box.git("commit", "-m", "v1.1", cwd=path)
@@ -468,8 +497,18 @@ class UpgradeTests(WspTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("9.9.9", result.stdout)
 
+    def test_check_json_is_machine_readable(self):
+        upstream = self.upstream()
+        self.seed()
+        result = self.wsp("upgrade", "--check", "--json", "--source", str(upstream))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(
+            payload, {"current": CURRENT, "latest": "9.9.9", "update": True}
+        )
+
     def test_check_is_zero_when_current(self):
-        upstream = self.upstream(version="1.0.0")
+        upstream = self.upstream(version=CURRENT)
         self.seed()
         result = self.wsp("upgrade", "--check", "--source", str(upstream))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -528,7 +567,7 @@ class UpgradeTests(WspTestCase):
         upstream = self.upstream_copy()
         result = self.wsp("upgrade", "--source", str(upstream))
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        self.assertIn('VERSION = "1.1.0"', (self.ws / "bin" / "wsp").read_text())
+        self.assertIn('VERSION = "9.9.9"', (self.ws / "bin" / "wsp").read_text())
         self.assertIn("newer", (self.ws / "install.sh").read_text())
 
     def test_upgraded_cli_reports_the_new_version(self):

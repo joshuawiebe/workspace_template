@@ -4,15 +4,19 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="/usr/local/bin"
+PREFIX_SET=0
 WITH_SETUP=0
 WITH_SHELL_INIT=0
 WITH_UPGRADE_TIMER=0
+WITH_RICH=0
 
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
-  --prefix DIR     where to put the `wsp` symlink (default: /usr/local/bin)
+  --prefix DIR     where to put the `wsp` symlink (default: /usr/local/bin,
+                   falling back to ~/.local/bin when that is not writable)
+  --rich           install rich into ~/.local/share/wsp/vendor for nicer tables
   --setup          also run `wsp init --customize` in this checkout
   --shell-init     add `eval "$(wsp shell-init)"` to ~/.bashrc and ~/.zshrc
   --upgrade-timer  install a weekly systemd user timer that runs `wsp upgrade`
@@ -22,7 +26,8 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --prefix) PREFIX="${2:?--prefix needs a value}"; shift 2 ;;
+    --prefix) PREFIX="${2:?--prefix needs a value}"; PREFIX_SET=1; shift 2 ;;
+    --rich) WITH_RICH=1; shift ;;
     --setup) WITH_SETUP=1; shift ;;
     --shell-init) WITH_SHELL_INIT=1; shift ;;
     --upgrade-timer) WITH_UPGRADE_TIMER=1; shift ;;
@@ -36,10 +41,29 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
   exit 1
 }
 
-chmod +x "$ROOT/bin/wsp"
+if [[ "$PREFIX_SET" -eq 0 && ( ! -d "$PREFIX" || ! -w "$PREFIX" ) ]]; then
+  PREFIX="${XDG_BIN_HOME:-$HOME/.local/bin}"
+  echo "note: /usr/local/bin is not writable; using $PREFIX"
+fi
 mkdir -p "$PREFIX"
+
+if [[ "$WITH_RICH" -eq 1 ]]; then
+  vendor="${XDG_DATA_HOME:-$HOME/.local/share}/wsp/vendor"
+  mkdir -p "$vendor"
+  if python3 -m pip install --quiet --upgrade --disable-pip-version-check --target "$vendor" rich; then
+    echo "installed rich into $vendor"
+  else
+    echo "rich install failed; wsp falls back to plain output" >&2
+  fi
+fi
+
+chmod +x "$ROOT/bin/wsp"
 ln -sfn "$ROOT/bin/wsp" "$PREFIX/wsp"
 echo "linked $PREFIX/wsp -> $ROOT/bin/wsp"
+case ":$PATH:" in
+  *":$PREFIX:"*) ;;
+  *) echo "note: $PREFIX is not on PATH; add it to your shell profile" ;;
+esac
 
 install_completion() {
   local target_dir="$1"
@@ -108,6 +132,7 @@ cat <<EOF
 
 Next steps:
   wsp status          # submodules, branches, dirty state
+  wsp tui             # interactive dashboard (arrow keys)
   wsp add <url>       # add a project as a submodule
   wsp update          # fast-forward everything and commit the bumps
   wsp doctor          # preflight checks
@@ -118,6 +143,9 @@ Shortcuts:
   wsp status <folder> # status card for one submodule
   wsp <folder> log    # any git command, run in that folder
   cd "\$(wsp cd <folder>)"
+
+Nicer tables (optional):
+  ./install.sh --rich              # installs rich into ~/.local/share/wsp/vendor
 
 Enable the folder jump:
   eval "\$(wsp shell-init)"        # add to ~/.bashrc or ~/.zshrc
