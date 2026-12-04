@@ -13,7 +13,7 @@
 [![Platform: Linux | macOS](https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey)](https://github.com/joshuawiebe/workspace_template)
 [![GitHub template](https://img.shields.io/badge/GitHub-template-2ea44f?logo=github)](https://github.com/joshuawiebe/workspace_template/generate)
 
-[Quick start](#quick-start) · [TUI](#interactive-dashboard) · [Commands](#commands) · [Upgrade](#keeping-wsp-up-to-date) · [Multi-device](#multi-device-workflow) · [Nightly CI](#nightly-cicd)
+[Quick start](#quick-start) · [TUI](#interactive-dashboard) · [Import repos](#import-your-github-repositories) · [Commands](#commands) · [Upgrade](#keeping-wsp-up-to-date) · [Multi-device](#multi-device-workflow) · [Nightly CI](#nightly-cicd)
 
 </div>
 
@@ -25,7 +25,9 @@
 - [Why this exists](#why-this-exists)
 - [Features](#features)
 - [Quick start](#quick-start)
+- [Install, rename, remove](#install-rename-remove)
 - [Interactive dashboard](#interactive-dashboard)
+- [Import your GitHub repositories](#import-your-github-repositories)
 - [Commands](#commands)
 - [Folder shortcuts](#folder-shortcuts)
 - [Keeping `wsp` up to date](#keeping-wsp-up-to-date)
@@ -62,14 +64,15 @@ A submodule workspace is a great idea with a bad user interface. Git gives you `
 
 | | |
 |---|---|
-| **One command** | `wsp status`, `add`, `remove`, `update`, `sync`, `tree`, `doctor`, `exec`, `path`, `cd`, `tui`, `upgrade` |
+| **One command** | `wsp status`, `add`, `import`, `remove`, `update`, `sync`, `tree`, `doctor`, `exec`, `path`, `cd`, `tui`, `upgrade` |
+| **Import everything** | `wsp import` lists your GitHub repositories and adds the ones you choose as submodules; a workflow can run it from the browser |
 | **Interactive dashboard** | `wsp tui` — arrow keys, project details, update, sync and doctor without leaving the terminal |
 | **Safe updates** | Dirty submodules are stashed and restored; feature branches and detached HEADs are reported, never switched |
 | **Quiet history** | `ignore = all` keeps pointer drift out of `git status`; `wsp status` is the dashboard |
 | **Self-upgrade** | `wsp upgrade` pulls the latest tool from this template, keeps your edits, and resolves conflicts as `<file>.wsp-new` |
 | **Multi-device** | Clone on every machine, `wsp sync` after a pull, optional weekly upgrade timer |
 | **Zero dependencies** | Python 3.11+ and Git. `rich` is optional for prettier tables |
-| **Tests on `dev`** | 51 tests against real temporary Git repositories; `main` stays clean for users |
+| **Tests on `dev`** | 61 tests against real temporary Git repositories; `main` stays clean for users |
 
 ## Quick start
 
@@ -96,6 +99,8 @@ cd <your-workspace-folder>
 
 `./bin/wsp` works without installing. `./install.sh --rich` adds nicer tables.
 
+If Python 3.11+ is missing, the installer asks before installing it. `--install-python` makes that automatic; `--no-install-python` only prints instructions.
+
 ### 4. Optional: jump into projects
 
 ```bash
@@ -111,12 +116,30 @@ wsp tui
 
 Already have a checkout? Run `./bin/wsp --root <checkout> doctor`; every command accepts `--root`.
 
+## Install, rename, remove
+
+The bash script is only the bootstrap. It finds Python 3.11+, installs the command, and hands everything else to the Python CLI.
+
+```bash
+./install.sh --setup                    # install and customise this checkout
+./install.sh --name ws --shell-init     # install the command as `ws`
+./install.sh --python /usr/bin/python3.12
+./install.sh --uninstall                # remove command, completion, timer and hook
+./install.sh --uninstall --purge        # also remove the vendor directory
+```
+
+- **Python missing?** The installer asks before using apt, dnf, yum, pacman, zypper, apk or Homebrew. In a non-interactive script, pass `--install-python` (or `--no-install-python` to refuse).
+- **Rename it.** `--name ws` (or `--alias ws`) writes a tiny wrapper with `WSP_PROGRAM=ws`; `ws --version`, `ws shell-init` and the completion all use the new name. You can install several names.
+- **Remove it.** `--uninstall` reads `~/.local/share/wsp/install.json`, removes the wrapper, completion, timer and shell hook, and leaves the repository alone.
+- **Pin the interpreter.** When the selected Python is not the default `python3`, the wrapper points at the exact interpreter, so a 3.10 system Python cannot run the CLI by accident.
+- **PATH fallback.** If `/usr/local/bin` is not writable, the command goes to `~/.local/bin` and the installer prints the PATH hint.
+
 ## Interactive dashboard
 
 `wsp tui` is a keyboard-driven view of the whole workspace. It uses the Python standard library (`curses`), so it works with no extra packages.
 
 ```text
-┌ wsp 1.1.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
+┌ wsp 1.2.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
 │  NAME          BRANCH     HEAD      STATE        AHEAD/BEHIND             │
 │> api           main       a1b2c3d   clean        +0/-0                    │
 │  web           main       9f8e7d6   dirty        +1/-2                    │
@@ -139,6 +162,49 @@ Already have a checkout? Run `./bin/wsp --root <checkout> doctor`; every command
 
 When stdout is not a terminal, `wsp tui` prints the status table instead, so it is safe in scripts and CI.
 
+## Import your GitHub repositories
+
+`wsp import` lists repositories from your account (or `--owner org`) and adds the selected ones as submodules. It skips the workspace itself, hidden repositories, forks, archived and template repositories, duplicates and anything already present.
+
+```bash
+gh auth login
+wsp import --owner "$(gh api user --jq .login)" --dry-run
+wsp import --owner "$(gh api user --jq .login)" --yes --commit --push
+```
+
+With a token instead of `gh`:
+
+```bash
+export GH_TOKEN=github_pat_...
+wsp import --owner your-name --dry-run
+```
+
+| Flag | Effect |
+|---|---|
+| `--ssh` / `--https` | URL style; default follows the workspace `origin` |
+| `--include-forks` | Include forks (skipped by default) |
+| `--include-archived` | Include archived repositories |
+| `--include-templates` | Include template repositories |
+| `--public-only` | Skip private repositories |
+| `--exclude NAME` | Skip a name or `owner/name`; repeatable |
+| `--limit N` | Maximum repositories to list (default 1000) |
+| `--source auto\|gh\|api` | Prefer `gh`, the REST API, or try `gh` then the API |
+| `--json` | Print the plan and stop |
+| `--yes` | Skip the confirmation prompt |
+| `--commit` / `--push` | Commit the new submodules, optionally push |
+
+### Import from GitHub Actions
+
+The repository includes `.github/workflows/import-repos.yml`. It runs from **Actions → Import GitHub repositories**, with a dry run on by default.
+
+1. Create a token that can read the repositories:
+   - classic PAT with `repo` (add `read:org` for organisations), or
+   - fine-grained PAT with **Contents: Read** and **Metadata: Read** for the selected repositories.
+2. Add it as the repository secret **`GH_PAT`** (Settings → Secrets and variables → Actions).
+3. Run the workflow once with `dry_run` on. Check the plan, then run it again with `dry_run` off.
+
+`GITHUB_TOKEN` is enough to push the workspace, but it cannot list every repository in your account. The `GH_PAT` secret is what makes a full import work. The workflow configures HTTPS credentials so private submodules clone too. Keep the PAT read-only; it never needs write access to the imported repositories.
+
 ## Commands
 
 | Command | What it does |
@@ -147,6 +213,7 @@ When stdout is not a terminal, `wsp tui` prints the status table instead, so it 
 | `wsp tui` | Interactive dashboard |
 | `wsp list [--urls\|--paths\|--json]` | Names, URLs or absolute paths |
 | `wsp add <url> [path]` | Add a submodule. `--branch main`, `--commit`, `--push`, `--sign`, `-m MSG`. Prompts for the URL when omitted |
+| `wsp import` | Add repositories from a GitHub account or org. `--owner`, `--ssh`/`--https`, `--include-forks`, `--include-archived`, `--include-templates`, `--public-only`, `--exclude`, `--limit`, `--json`, `--yes`, `--commit`, `--push` |
 | `wsp remove <name>` | Deinit, `git rm`, drop the cache and the folder. `--force` discards local changes |
 | `wsp update [name...]` | Fast-forward each submodule, stage the pointer bumps, commit and push. `--no-pull`, `--no-push`, `--no-stash`, `--normalize-only`, `--ci` |
 | `wsp sync` | `git submodule sync` + `update --init --recursive`, then check out the configured branch and pull |
@@ -156,7 +223,7 @@ When stdout is not a terminal, `wsp tui` prints the status table instead, so it 
 | `wsp path <name>` | Print a submodule's absolute path |
 | `wsp show <name> [git args...]` | Status card, or run Git there (same as `wsp <name>`) |
 | `wsp cd <name>` | Print a path: `cd "$(wsp cd <name>)"` |
-| `wsp shell-init` | Print the `wsp <folder>` shell function for `eval` |
+| `wsp shell-init [--name NAME]` | Print the `<name> <folder>` shell function for `eval` |
 | `wsp convert-ssh` | Rewrite GitHub HTTPS remotes (workspace, `.gitmodules`, submodules) to SSH |
 | `wsp init [--customize]` | Initialise a fresh clone and record the upgrade baseline |
 | `wsp upgrade` | Update the tool from the template repository. `--check`, `--json`, `--dry-run`, `--force`, `--source`, `--ref`, `--quiet` |
@@ -292,8 +359,8 @@ python3 -m unittest discover -s tests
 Shipping a release runs the suite, builds a product tree with the dev-only paths removed, commits it to `main`, tags it and pushes:
 
 ```bash
-python3 tests/release.py --version 1.1.0
-python3 tests/release.py --version 1.1.0 --pr      # open a release PR instead
+python3 tests/release.py --version 1.2.0
+python3 tests/release.py --version 1.2.0 --pr      # open a release PR instead
 ```
 
 `tests/release.py` refuses a dirty tree, the wrong branch or failing tests. The release commit never contains `tests/` or the test workflow, so `main` stays clean for people who clone it.
@@ -396,14 +463,15 @@ MIT. See [LICENSE](LICENSE).
 workspace/
 ├─ .github/                  # hidden github automation scripts
 │  └─ workflows/             # all workflows for github automations
-│     └─ nightly-update.yml  # automated nightly updates at 02:00 UTC
+│     ├─ nightly-update.yml  # automated nightly updates at 02:00 UTC
+│     └─ import-repos.yml    # import account repositories from the Actions tab
 ├─ bin/                      # the wsp CLI (one file, stdlib only)
-│  └─ wsp                    # status, add, update, sync, doctor, tree, upgrade
+│  └─ wsp                    # status, add, import, update, sync, doctor, tree, upgrade
 ├─ completions/              # shell completion
 │  └─ wsp.bash               # bash completion
 ├─ .gitignore                # root ignores
 ├─ .gitmodules               # defines all submodules (ignore = all)
 ├─ LICENSE                   # MIT
-├─ install.sh                # link wsp into PATH, install completion
+├─ install.sh                # bootstrap: install, rename, uninstall
 └─ README.md                 # this file
 ```

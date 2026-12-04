@@ -82,7 +82,9 @@ coverage/
 .nyc_output/
 
 # Agent memory / scratch
-.openhands/
+.openhands/*
+!.openhands/memory/
+!.openhands/memory/**
 
 # wsp upgrade state
 .wsp-upstream.json

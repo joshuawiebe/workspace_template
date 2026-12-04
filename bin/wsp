@@ -23,6 +23,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,17 +45,18 @@ try:
 except Exception:  # rich is optional; the CLI stays stdlib-only
     RICH = False
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
 DEFAULT_BRANCH = "main"
 STASH_PREFIX = "wsp-update-backup"
 UPSTREAM = "https://github.com/joshuawiebe/workspace_template"
+GITHUB_API = os.environ.get("WSP_GITHUB_API", "https://api.github.com").rstrip("/")
 MANIFEST = ".wsp-upstream.json"
 MANAGED = ("bin/wsp", "install.sh", "completions/wsp.bash")
 
-PROGRAM = "wsp"
+PROGRAM = os.environ.get("WSP_PROGRAM") or "wsp"
 QUIET = False
 
 
@@ -180,6 +183,22 @@ class Sub:
     branch: str = DEFAULT_BRANCH
     ignore: str = "all"
     extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class Repo:
+    name: str
+    full_name: str
+    ssh_url: str
+    https_url: str
+    branch: str = DEFAULT_BRANCH
+    private: bool = False
+    fork: bool = False
+    archived: bool = False
+    template: bool = False
+
+    def url(self, protocol: str) -> str:
+        return self.ssh_url if protocol == "ssh" else self.https_url
 
 
 def parse_gitmodules(text: str) -> list[Sub]:
@@ -362,14 +381,17 @@ FIXED_DIRS = [
             (
                 "workflows/",
                 "all workflows for github automations",
-                [("nightly-update.yml", "automated nightly updates at 02:00 UTC")],
+                [
+                    ("nightly-update.yml", "automated nightly updates at 02:00 UTC"),
+                    ("import-repos.yml", "import account repositories from the Actions tab"),
+                ],
             )
         ],
     ),
     (
         "bin/",
         "the wsp CLI (one file, stdlib only)",
-        [("wsp", "status, add, update, sync, doctor, tree, upgrade")],
+        [("wsp", "status, add, import, update, sync, doctor, tree, upgrade")],
     ),
     ("completions/", "shell completion", [("wsp.bash", "bash completion")]),
 ]
@@ -378,7 +400,7 @@ ROOT_FILES = [
     (".gitignore", "root ignores"),
     (GITMODULES, "defines all submodules (ignore = all)"),
     ("LICENSE", "MIT"),
-    ("install.sh", "link wsp into PATH, install completion"),
+    ("install.sh", "bootstrap: install, rename, uninstall"),
     (README, "this file"),
 ]
 
@@ -643,6 +665,16 @@ def cmd_list(ws: Workspace, args) -> int:
     return 0
 
 
+def add_submodule(ws: Workspace, url: str, path: str, branch: str = DEFAULT_BRANCH) -> None:
+    ws.write("submodule", "add", "--branch", branch, url, path)
+    ws.write("config", "-f", GITMODULES, f"submodule.{path}.ignore", "all")
+    ws.normalize()
+    if update_readme_tree(ws):
+        success(f"updated the {README} file tree")
+    ws.write("add", "--", GITMODULES, README)
+    ws.write("add", "--force", "--", path)
+
+
 def cmd_add(ws: Workspace, args) -> int:
     url = args.url
     if not url:
@@ -663,13 +695,7 @@ def cmd_add(ws: Workspace, args) -> int:
         raise WspError(f"submodule already registered: {path}")
 
     info(f"adding {path} -> {url} (branch {args.branch})")
-    ws.write("submodule", "add", "--branch", args.branch, url, path)
-    ws.write("config", "-f", GITMODULES, f"submodule.{path}.ignore", "all")
-    ws.normalize()
-    if update_readme_tree(ws):
-        success(f"updated the {README} file tree")
-    ws.write("add", "--", GITMODULES, README)
-    ws.write("add", "--force", "--", path)
+    add_submodule(ws, url, path, args.branch)
 
     if args.commit or args.push:
         message = args.message or f"chore: add {path} submodule"
@@ -679,6 +705,329 @@ def cmd_add(ws: Workspace, args) -> int:
             success("pushed to origin")
     else:
         info("staged; commit with `wsp add ... --commit` or `git commit`")
+    return 0
+
+
+def github_token() -> str | None:
+    return os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
+
+
+def gh_repos(owner: str, limit: int) -> list[Repo]:
+    if not shutil.which("gh"):
+        raise WspError("gh is not installed")
+    fields = "name,nameWithOwner,sshUrl,url,isPrivate,isFork,isArchived,isTemplate,defaultBranchRef"
+    command = ["gh", "repo", "list"]
+    if owner:
+        command.append(owner)
+    command += ["--limit", str(limit), "--json", fields]
+    result = Shell().run(command, check=False)
+    if not result.ok:
+        detail = (result.err or result.out).strip().splitlines()
+        raise WspError(detail[-1] if detail else "gh repo list failed")
+    try:
+        payload = json.loads(result.out or "[]")
+    except json.JSONDecodeError as error:
+        raise WspError(f"cannot parse gh output: {error}") from None
+    if not isinstance(payload, list):
+        raise WspError("gh returned an unexpected response")
+    repos = []
+    for item in payload:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        full_name = item.get("nameWithOwner") or f"{owner}/{item['name']}"
+        branch_ref = item.get("defaultBranchRef") or {}
+        repos.append(
+            Repo(
+                name=item["name"],
+                full_name=full_name,
+                ssh_url=item.get("sshUrl") or f"git@github.com:{full_name}.git",
+                https_url=item.get("url") or f"https://github.com/{full_name}",
+                branch=branch_ref.get("name") or "",
+                private=bool(item.get("isPrivate")),
+                fork=bool(item.get("isFork")),
+                archived=bool(item.get("isArchived")),
+                template=bool(item.get("isTemplate")),
+            )
+        )
+    return repos
+
+
+def api_get(url: str, token: str | None) -> tuple[object, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "wsp",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode()), response.headers.get("Link", "")
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode(errors="replace").strip()
+        hint = ""
+        if error.code == 401:
+            hint = " (set GH_TOKEN or run `gh auth login`)"
+        elif error.code == 403:
+            hint = " (rate limit or token scope)"
+        raise WspError(f"GitHub API {error.code}{hint}: {detail[:200]}") from None
+    except urllib.error.URLError as error:
+        raise WspError(f"cannot reach GitHub API: {error.reason}") from None
+    except json.JSONDecodeError as error:
+        raise WspError(f"invalid GitHub API response: {error}") from None
+
+
+def api_user(token: str | None) -> str:
+    data, _ = api_get(f"{GITHUB_API}/user", token)
+    if not isinstance(data, dict) or not data.get("login"):
+        raise WspError("GitHub API did not return a user")
+    return str(data["login"])
+
+
+def resolve_owner(owner: str, source: str) -> str:
+    if owner:
+        return owner
+    if source in ("auto", "gh") and shutil.which("gh"):
+        result = Shell().run(["gh", "api", "user", "--jq", ".login"], check=False)
+        if result.ok and result.out.strip():
+            return result.out.strip()
+    token = github_token()
+    if token:
+        return api_user(token)
+    raise WspError("could not determine the GitHub user; pass --owner or run `gh auth login`")
+
+
+def api_repos(owner: str, limit: int, token: str | None) -> list[Repo]:
+    login = None
+    if token:
+        try:
+            login = api_user(token)
+        except WspError:
+            login = None
+
+    if login and owner.casefold() == login.casefold():
+        candidates = [f"{GITHUB_API}/user/repos?affiliation=owner&sort=full_name"]
+    else:
+        candidates = []
+        if token:
+            candidates.append(f"{GITHUB_API}/orgs/{owner}/repos?type=all&sort=full_name")
+        candidates.append(f"{GITHUB_API}/users/{owner}/repos?sort=full_name")
+
+    first: list | None = None
+    link = ""
+    base = ""
+    last_error: WspError | None = None
+    for candidate in candidates:
+        separator = "&" if "?" in candidate else "?"
+        try:
+            data, link = api_get(f"{candidate}{separator}per_page=100&page=1", token)
+        except WspError as error:
+            last_error = error
+            if "404" in str(error):
+                continue
+            raise
+        if isinstance(data, list):
+            base = candidate
+            first = data
+            break
+    if first is None:
+        if last_error:
+            raise last_error
+        raise WspError(f"could not list repositories for {owner}")
+
+    items = list(first)
+    page = 2
+    while len(items) < limit and 'rel="next"' in link:
+        separator = "&" if "?" in base else "?"
+        data, link = api_get(f"{base}{separator}per_page=100&page={page}", token)
+        if not isinstance(data, list) or not data:
+            break
+        items.extend(data)
+        page += 1
+
+    repos = []
+    for item in items[:limit]:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        full_name = item.get("full_name") or f"{owner}/{item['name']}"
+        repos.append(
+            Repo(
+                name=item["name"],
+                full_name=full_name,
+                ssh_url=item.get("ssh_url") or f"git@github.com:{full_name}.git",
+                https_url=item.get("clone_url") or f"https://github.com/{full_name}",
+                branch=item.get("default_branch") or "",
+                private=bool(item.get("private")),
+                fork=bool(item.get("fork")),
+                archived=bool(item.get("archived")),
+                template=bool(item.get("is_template")),
+            )
+        )
+    return repos
+
+
+def fetch_repos(owner: str, source: str, limit: int) -> list[Repo]:
+    errors = []
+    if source in ("auto", "gh"):
+        try:
+            return gh_repos(owner, limit)
+        except WspError as error:
+            errors.append(f"gh: {error}")
+            if source == "gh":
+                raise
+    if source in ("auto", "api"):
+        try:
+            return api_repos(owner, limit, github_token())
+        except WspError as error:
+            errors.append(f"api: {error}")
+            if source == "api":
+                raise
+    raise WspError("; ".join(errors) or "could not list repositories")
+
+
+def origin_repo(ws: Workspace) -> str:
+    origin = ws.out("remote", "get-url", "origin")
+    match = re.search(r"github\.com[:/](.+?)(?:\.git)?$", origin)
+    return match.group(1).casefold() if match else ""
+
+
+def normalize_url(url: str) -> str:
+    value = url.strip().casefold().rstrip("/")
+    if value.endswith(".git"):
+        value = value[:-4]
+    return value.replace("ssh://git@github.com/", "https://github.com/").replace(
+        "git@github.com:", "https://github.com/"
+    )
+
+
+def select_repos(
+    ws: Workspace, repos: list[Repo], args, protocol: str
+) -> tuple[list[Repo], list[tuple[Repo, str]]]:
+    existing_paths = {sub.path.casefold() for sub in ws.submodules()}
+    existing_urls = {normalize_url(sub.url) for sub in ws.submodules()}
+    workspace_repo = origin_repo(ws)
+    excluded = {value.casefold() for value in args.exclude}
+    selected: list[Repo] = []
+    skipped: list[tuple[Repo, str]] = []
+
+    for repo in sorted(repos, key=lambda item: item.full_name.casefold()):
+        reason = ""
+        if repo.name.startswith("."):
+            reason = "hidden repository"
+        elif "/" in repo.name or repo.name in (".", ".."):
+            reason = "invalid folder name"
+        elif workspace_repo and repo.full_name.casefold() == workspace_repo:
+            reason = "this workspace"
+        elif not workspace_repo and repo.name.casefold() == ws.root.name.casefold():
+            reason = "this workspace"
+        elif repo.fork and not args.include_forks:
+            reason = "fork (use --include-forks)"
+        elif repo.archived and not args.include_archived:
+            reason = "archived (use --include-archived)"
+        elif repo.template and not args.include_templates:
+            reason = "template (use --include-templates)"
+        elif repo.private and args.public_only:
+            reason = "private (use without --public-only)"
+        elif repo.name.casefold() in excluded or repo.full_name.casefold() in excluded:
+            reason = "excluded"
+        elif repo.name.casefold() in existing_paths:
+            reason = "already a submodule"
+        elif any(
+            path.startswith(repo.name.casefold() + "/") for path in existing_paths
+        ):
+            reason = "path is already used by a nested submodule"
+        elif {normalize_url(repo.ssh_url), normalize_url(repo.https_url)} & existing_urls:
+            reason = "URL already a submodule"
+        elif not repo.branch:
+            reason = "empty repository"
+        if reason:
+            skipped.append((repo, reason))
+        else:
+            selected.append(repo)
+    return selected, skipped
+
+
+def cmd_import(ws: Workspace, args) -> int:
+    if args.limit < 1:
+        raise WspError("--limit must be positive")
+    owner = resolve_owner(args.owner, args.source)
+    repos = fetch_repos(owner, args.source, args.limit)
+    protocol = "ssh" if args.ssh else "https"
+    if not args.ssh and not args.https:
+        origin = ws.out("remote", "get-url", "origin")
+        protocol = "ssh" if origin.startswith("git@") else "https"
+    selected, skipped = select_repos(ws, repos, args, protocol)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "owner": owner,
+                    "protocol": protocol,
+                    "selected": [
+                        {
+                            "name": repo.name,
+                            "full_name": repo.full_name,
+                            "url": repo.url(protocol),
+                            "branch": repo.branch,
+                            "private": repo.private,
+                        }
+                        for repo in selected
+                    ],
+                    "skipped": [
+                        {"name": repo.name, "reason": reason} for repo, reason in skipped
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    info(f"{len(selected)} of {len(repos)} repositories selected from {owner} ({protocol})")
+    for repo in selected:
+        print(f"  + {repo.name:<32} {repo.branch}{'  private' if repo.private else ''}")
+    if args.verbose:
+        for repo, reason in skipped:
+            print(f"  - {repo.name:<32} {reason}")
+
+    if not selected:
+        success("nothing to import")
+        return 0
+    if args.dry_run or ws.dry_run:
+        for repo in selected:
+            print(f"  would add {repo.name} -> {repo.url(protocol)}")
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise WspError("pass --yes to import without an interactive confirmation")
+        answer = input(f"Add {len(selected)} repositories to {ws.root}? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            info("cancelled")
+            return 1
+
+    failures = 0
+    for repo in selected:
+        try:
+            add_submodule(ws, repo.url(protocol), repo.name, repo.branch)
+            success(f"added {repo.name}")
+        except WspError as error:
+            failures += 1
+            warn(f"{repo.name}: {error}")
+
+    added = len(selected) - failures
+    if args.commit or args.push:
+        if added:
+            message = args.message or f"chore: import {added} GitHub repositories"
+            commit_staged(ws, message, sign=args.sign)
+            if args.push:
+                ws.write("push", "origin", current_branch(ws))
+                success("pushed to origin")
+    else:
+        info("staged; commit with --commit or git commit")
+    if failures:
+        fail(f"{failures} repositories could not be added")
+        return 1
     return 0
 
 
@@ -1205,22 +1554,29 @@ def cmd_tui(ws: Workspace, args) -> int:
     return 0
 
 
-SHELL_INIT = '''# wsp shell integration: `wsp <folder>` jumps into that submodule.
+SHELL_INIT = '''# {name} shell integration: `{name} <folder>` jumps into that submodule.
 # Add once to ~/.bashrc or ~/.zshrc:
-#   eval "$(wsp shell-init)"
-_wsp_jump() {
-  if [ "$#" -eq 1 ] && [ "${1#-}" = "$1" ] && _wsp_dir=$(command wsp path "$1" 2>/dev/null); then
-    cd "$_wsp_dir" || return 1
+#   eval "$({name} shell-init)"
+_{safe}_jump() {{
+  if [ "$#" -eq 1 ] && [ "${{1#-}}" = "$1" ] && _{safe}_dir=$(command {name} path "$1" 2>/dev/null); then
+    cd "$_{safe}_dir" || return 1
   else
-    command wsp "$@"
+    command {name} "$@"
   fi
-}
-wsp() { _wsp_jump "$@"; }
+}}
+{name}() {{ _{safe}_jump "$@"; }}
 '''
 
 
+def shell_init_text(name: str = PROGRAM) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]", "", name) or PROGRAM
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", name) or PROGRAM
+    return SHELL_INIT.format(name=name, safe=safe)
+
+
 def cmd_shell_init(args) -> int:
-    print(SHELL_INIT.rstrip())
+    name = args.name or os.environ.get("WSP_PROGRAM") or Path(sys.argv[0]).name or PROGRAM
+    print(shell_init_text(name).rstrip())
     return 0
 
 
@@ -1754,6 +2110,26 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("-m", "--message")
     add.set_defaults(func=cmd_add)
 
+    importer = cmd_parser("import", help="add GitHub repositories from an account as submodules")
+    importer.add_argument("--owner", help="GitHub user or org (default: the authenticated user)")
+    importer.add_argument("--source", choices=("auto", "gh", "api"), default="auto")
+    protocol = importer.add_mutually_exclusive_group()
+    protocol.add_argument("--ssh", action="store_true", help="use SSH URLs")
+    protocol.add_argument("--https", action="store_true", help="use HTTPS URLs")
+    importer.add_argument("--include-forks", action="store_true")
+    importer.add_argument("--include-archived", action="store_true")
+    importer.add_argument("--include-templates", action="store_true")
+    importer.add_argument("--public-only", action="store_true")
+    importer.add_argument("--exclude", action="append", default=[], metavar="NAME")
+    importer.add_argument("--limit", type=int, default=1000, help="maximum repositories to list")
+    importer.add_argument("--json", action="store_true", help="print the plan as JSON and stop")
+    importer.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    importer.add_argument("--commit", action="store_true")
+    importer.add_argument("--push", action="store_true", help="commit and push")
+    importer.add_argument("--sign", action="store_true", help="sign the commit (-S)")
+    importer.add_argument("-m", "--message")
+    importer.set_defaults(func=cmd_import)
+
     remove = cmd_parser("remove", help="remove a submodule and its cache")
     remove.add_argument("name")
     remove.add_argument("--force", action="store_true", help="discard uncommitted changes")
@@ -1808,6 +2184,7 @@ def build_parser() -> argparse.ArgumentParser:
     cd.set_defaults(func=cmd_cd)
 
     shell_init = cmd_parser("shell-init", help="print the `wsp <folder>` shell function")
+    shell_init.add_argument("--name", help="command name to define (default: argv[0])")
     shell_init.set_defaults(func=cmd_shell_init)
 
     upgrade = cmd_parser("upgrade", help="update the tool from the template repository")
@@ -1834,6 +2211,7 @@ COMMANDS = {
     "tui",
     "list",
     "add",
+    "import",
     "remove",
     "update",
     "sync",
