@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "bin" / "wsp"
@@ -661,6 +663,244 @@ class LifecycleTests(WspTestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue((self.ws / "proj" / ".git").exists())
         self.assertEqual(self.wsp("tree", "--check").returncode, 0)
+
+
+class ShellInitTests(WspTestCase):
+    def test_name_option_uses_the_alias(self):
+        result = self.wsp("shell-init", "--name", "ws")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ws()", result.stdout)
+        self.assertIn("command ws path", result.stdout)
+        self.assertNotIn("wsp()", result.stdout)
+
+
+class ImportTests(WspTestCase):
+    def fake_gh(self, payload: list[dict]) -> None:
+        directory = self.box.tmp / "fake-gh"
+        directory.mkdir(exist_ok=True)
+        script = directory / "gh"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            f"print(json.dumps({payload!r}))\n"
+        )
+        script.chmod(0o755)
+        self.box.env["PATH"] = f"{directory}:{self.box.env['PATH']}"
+
+    def repo_json(self, name: str, path: Path, **overrides) -> dict:
+        item = {
+            "name": name,
+            "nameWithOwner": f"me/{name}",
+            "sshUrl": str(path),
+            "url": str(path),
+            "isPrivate": False,
+            "isFork": False,
+            "isArchived": False,
+            "isTemplate": False,
+            "defaultBranchRef": {"name": "main"},
+        }
+        item.update(overrides)
+        return item
+
+    def test_import_dry_run_filters_and_never_touches_gitmodules(self):
+        alpha = self.box.repo("alpha")
+        beta = self.box.repo("beta")
+        gamma = self.box.repo("gamma")
+        archived = self.box.repo("archived")
+        template = self.box.repo("template")
+        self.fake_gh(
+            [
+                self.repo_json("alpha", alpha),
+                self.repo_json("beta", beta, isPrivate=True),
+                self.repo_json("gamma", gamma, isFork=True),
+                self.repo_json("archived", archived, isArchived=True),
+                self.repo_json("template", template, isTemplate=True),
+                self.repo_json(".github", self.box.tmp / "dotgithub"),
+                self.repo_json("workspace", self.box.tmp / "other-workspace"),
+            ]
+        )
+
+        result = self.wsp(
+            "import", "--owner", "me", "--source", "gh", "--yes", "--dry-run", "--verbose"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("+ alpha", result.stdout)
+        self.assertIn("+ beta", result.stdout)
+        self.assertIn("fork (use --include-forks)", result.stdout)
+        self.assertIn("archived (use --include-archived)", result.stdout)
+        self.assertIn("template (use --include-templates)", result.stdout)
+        self.assertIn("hidden repository", result.stdout)
+        self.assertIn("this workspace", result.stdout)
+        self.assertEqual(self.gitmodules(), "")
+
+    def test_import_adds_and_commits_the_selected_repositories(self):
+        alpha = self.box.repo("alpha")
+        beta = self.box.repo("beta")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("beta", beta)])
+
+        result = self.wsp("import", "--owner", "me", "--source", "gh", "--yes", "--commit")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        content = self.gitmodules()
+        self.assertIn('[submodule "alpha"]', content)
+        self.assertIn('[submodule "beta"]', content)
+        self.assertTrue((self.ws / "alpha" / "README.md").is_file())
+        self.assertTrue((self.ws / "beta" / "README.md").is_file())
+        self.assertEqual(self.wsp("tree", "--check").returncode, 0)
+        log = self.box.git("log", "-1", "--format=%s", cwd=self.ws).stdout.strip()
+        self.assertEqual(log, "chore: import 2 GitHub repositories")
+
+    def test_import_json_is_a_plan(self):
+        alpha = self.box.repo("alpha")
+        beta = self.box.repo("beta")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("beta", beta)])
+        result = self.wsp("import", "--owner", "me", "--source", "gh", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["owner"], "me")
+        self.assertEqual([item["name"] for item in payload["selected"]], ["alpha", "beta"])
+        self.assertEqual(payload["protocol"], "https")
+
+    def test_import_can_include_forks_and_exclude_names(self):
+        alpha = self.box.repo("alpha")
+        gamma = self.box.repo("gamma")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("gamma", gamma, isFork=True)])
+        result = self.wsp(
+            "import", "--owner", "me", "--source", "gh", "--include-forks", "--exclude", "gamma", "--json"
+        )
+        payload = json.loads(result.stdout)
+        self.assertEqual([item["name"] for item in payload["selected"]], ["alpha"])
+        self.assertTrue(any(item["name"] == "gamma" and item["reason"] == "excluded" for item in payload["skipped"]))
+
+    def test_import_skips_existing_submodules(self):
+        self.box.add(self.ws, "alpha")
+        alpha = self.box.tmp / "alpha"
+        beta = self.box.repo("beta")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("beta", beta)])
+        result = self.wsp("import", "--owner", "me", "--source", "gh", "--json")
+        payload = json.loads(result.stdout)
+        self.assertEqual([item["name"] for item in payload["selected"]], ["beta"])
+        self.assertTrue(any(item["name"] == "alpha" and "already" in item["reason"] for item in payload["skipped"]))
+
+    def test_import_api_source_uses_the_rest_api(self):
+        payload = [
+            {
+                "name": "alpha",
+                "full_name": "me/alpha",
+                "ssh_url": "git@github.com:me/alpha.git",
+                "clone_url": "https://github.com/me/alpha.git",
+                "default_branch": "main",
+                "private": False,
+                "fork": False,
+                "archived": False,
+                "is_template": False,
+            }
+        ]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/user"):
+                    data = {"login": "me"} if self.path == "/user" else payload
+                else:
+                    self.send_error(404)
+                    return
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.box.env["WSP_GITHUB_API"] = f"http://127.0.0.1:{server.server_address[1]}"
+        self.box.env["GH_TOKEN"] = "test-token"
+
+        result = self.wsp("import", "--owner", "me", "--source", "api", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        plan = json.loads(result.stdout)
+        self.assertEqual([item["name"] for item in plan["selected"]], ["alpha"])
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="wsp-install-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / "home"
+        self.bin = self.tmp / "bin"
+        self.data = self.tmp / "data"
+        for path in (self.home, self.bin, self.data):
+            path.mkdir()
+        (self.home / ".bashrc").write_text("# rc\n")
+        self.env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "XDG_DATA_HOME": str(self.data),
+            "PATH": f"{self.bin}:{os.environ.get('PATH', '')}",
+            "NO_COLOR": "1",
+        }
+
+    def install(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(ROOT / "install.sh"), *args],
+            env=self.env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_custom_name_shell_hook_and_uninstall(self):
+        result = self.install(
+            "--name", "ws", "--prefix", str(self.bin), "--yes", "--shell-init"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        target = self.bin / "ws"
+        self.assertTrue(target.is_file())
+        self.assertIn('WSP_PROGRAM="ws"', target.read_text())
+
+        version = subprocess.run(
+            [str(target), "--version"], env=self.env, check=False, capture_output=True, text=True
+        )
+        self.assertEqual(version.returncode, 0, version.stderr)
+        self.assertIn(f"ws {CURRENT}", version.stdout)
+
+        init = subprocess.run(
+            [str(target), "shell-init"], env=self.env, check=False, capture_output=True, text=True
+        )
+        self.assertIn("ws()", init.stdout)
+        self.assertIn("command ws path", init.stdout)
+
+        completion = self.data / "bash-completion" / "completions" / "ws"
+        self.assertTrue(completion.is_file())
+        self.assertIn("complete -F _wsp ws", completion.read_text())
+        self.assertIn('eval "$(ws shell-init --name ws)"', (self.home / ".bashrc").read_text())
+        state = json.loads((self.data / "wsp" / "install.json").read_text())
+        self.assertEqual(state["name"], "ws")
+        self.assertEqual(state["prefix"], str(self.bin))
+
+        removed = self.install("--uninstall", "--yes")
+        self.assertEqual(removed.returncode, 0, removed.stderr + removed.stdout)
+        self.assertFalse(target.exists())
+        self.assertFalse(completion.exists())
+        self.assertNotIn("shell-init", (self.home / ".bashrc").read_text())
+
+    def test_python_refusal_is_clear(self):
+        result = self.install(
+            "--python", "/definitely/missing/python3.11",
+            "--no-install-python", "--prefix", str(self.bin), "--yes",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not Python 3.11", result.stderr)
+
+    def test_help_mentions_rename_and_uninstall(self):
+        result = self.install("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--name", result.stdout)
+        self.assertIn("--uninstall", result.stdout)
 
 
 if __name__ == "__main__":

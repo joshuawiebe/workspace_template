@@ -15,13 +15,14 @@ _wsp_modules() {
 }
 
 _wsp() {
-  local cur prev
+  local cur prev cmd
   cur=${COMP_WORDS[COMP_CWORD]}
   prev=${COMP_WORDS[COMP_CWORD-1]}
-  local commands="status tui list add remove update sync tree doctor exec path show cd shell-init convert-ssh init upgrade"
+  cmd=${COMP_WORDS[0]}
+  local commands="status tui list add import remove update sync tree doctor exec path show cd shell-init convert-ssh init upgrade"
 
   case "$prev" in
-    wsp) COMPREPLY=($(compgen -W "$commands $(_wsp_modules) --root --verbose --dry-run" -- "$cur")); return 0 ;;
+    "$cmd") COMPREPLY=($(compgen -W "$commands $(_wsp_modules) --root --verbose --dry-run" -- "$cur")); return 0 ;;
     remove|path|show|cd) COMPREPLY=($(compgen -W "$(_wsp_modules)" -- "$cur")); return 0 ;;
     --only) COMPREPLY=($(compgen -W "$(_wsp_modules)" -- "$cur")); return 0 ;;
     --root) COMPREPLY=($(compgen -d -- "$cur")); return 0 ;;
@@ -31,6 +32,7 @@ _wsp() {
     status) COMPREPLY=($(compgen -W "$(_wsp_modules) --json" -- "$cur")) ;;
     list) COMPREPLY=($(compgen -W "--json --urls --paths" -- "$cur")) ;;
     add) COMPREPLY=($(compgen -W "--branch --commit --push --sign --message" -- "$cur")) ;;
+    import) COMPREPLY=($(compgen -W "--owner --source --ssh --https --include-forks --include-archived --include-templates --public-only --exclude --limit --json --yes --commit --push --sign --message" -- "$cur")) ;;
     remove) COMPREPLY=($(compgen -W "$(_wsp_modules) --force --commit --sign --message" -- "$cur")) ;;
     update) COMPREPLY=($(compgen -W "$(_wsp_modules) --no-pull --no-push --no-stash --normalize-only --ci --sign --message" -- "$cur")) ;;
     sync) COMPREPLY=($(compgen -W "--no-checkout --no-pull" -- "$cur")) ;;

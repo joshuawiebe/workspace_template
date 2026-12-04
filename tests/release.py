@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Dev-only release helper: test on dev, publish a test-free tree to main.
 
-`main` is the product users clone. `dev` also carries `tests/`, this script and
-the test workflow. The release commit is built from the dev tree with those
-dev-only paths removed, so tests never reach `main`.
+`main` is the product users clone. `dev` also carries `tests/`, this script, the test
+workflow, `AGENTS.md` and `.openhands/`. The release commit is built from the dev tree
+with those dev-only paths removed, so tests and agent notes never reach `main`.
 
 Usage:
-    python3 tests/release.py --version 1.1.0
-    python3 tests/release.py --version 1.1.0 --no-parent   # first release
-    python3 tests/release.py --version 1.1.0 --pr          # open a PR instead
-    python3 tests/release.py --version 1.1.0 --dry-run
+    python3 tests/release.py --version 1.2.0
+    python3 tests/release.py --version 1.2.0 --no-parent   # first release
+    python3 tests/release.py --version 1.2.0 --pr          # open a PR instead
+    python3 tests/release.py --version 1.2.0 --dry-run
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEV_ONLY = ("tests", ".github/workflows/test.yml")
+DEV_ONLY = ("tests", ".github/workflows/test.yml", "AGENTS.md", ".openhands")
 REPO = "https://github.com/joshuawiebe/workspace_template"
 
 
@@ -195,7 +195,7 @@ def github_release(tag: str, version: str, body: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="release the product tree to main")
-    parser.add_argument("--version", required=True, help="version to release, e.g. 1.1.0")
+    parser.add_argument("--version", required=True, help="version to release, e.g. 1.2.0")
     parser.add_argument("--notes", help="release notes (default: generated)")
     parser.add_argument("--no-parent", action="store_true", help="first release: main has no parent")
     parser.add_argument("--pr", action="store_true", help="push a release branch and open a PR")
