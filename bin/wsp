@@ -931,6 +931,10 @@ def select_repos(
             reason = "excluded"
         elif repo.name.casefold() in existing_paths:
             reason = "already a submodule"
+        elif any(
+            path.startswith(repo.name.casefold() + "/") for path in existing_paths
+        ):
+            reason = "path is already used by a nested submodule"
         elif {normalize_url(repo.ssh_url), normalize_url(repo.https_url)} & existing_urls:
             reason = "URL already a submodule"
         elif not repo.branch:
