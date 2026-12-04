@@ -77,8 +77,7 @@
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
-- v1.2.0 local state: `dev` has the feature commits; local `main` is the release commit
-  `0448fc29` with tag `v1.2.0`. Remote is still `dev de7b85b` / `main v1.0.0`. Both
-  `github` and `github-2` credential-helper exchanges return tokens that GitHub rejects
-  (401 / "Invalid username or token"), and the raw env tokens are rejected too. Re-auth
-  with a write-capable credential, then push `dev`, `main` and the tag.
+- v1.2.0 is published: `dev` is pushed, local/remote `main` is the release commit
+  `0448fc29`, tag `v1.2.0` is pushed, and the GitHub Release is live at
+  https://github.com/joshuawiebe/workspace_template/releases/tag/v1.2.0. The credential
+  helper refreshed successfully; push with the normal `origin` remote.
