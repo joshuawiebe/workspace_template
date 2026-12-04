@@ -1,4 +1,4 @@
-# Project memory — joshuawiebe/homelab
+# Project memory — joshuawiebe (homelab + workspace_template)
 
 ## Shape
 - Docker Compose stack, one folder per service under `services/`: traefik, nextcloud, vaultwarden,
@@ -59,8 +59,6 @@
   `--purge`. Installed command is a wrapper with `WSP_PROGRAM=<name>`; `bin/wsp`
   reads it so `ws --version` and `ws shell-init` use the alias. State:
   `~/.local/share/wsp/install-<name>.json` plus `install.json` (last install).
-- `install.sh` falls back to `~/.local/bin` when `/usr/local/bin` is not writable,
-  prints a PATH hint, and offers `--rich`.
 - Branches: `main` is the product only (no tests), `dev` has the product + `tests/` +
   `.github/workflows/test.yml` + `tests/release.py` + `AGENTS.md` + `.openhands/memory/`.
   Release:
@@ -70,20 +68,16 @@
 - Tests: `python3 -m unittest discover -s tests` — 61 tests, real temp git repos, no
   mocks/network. Global flags (`--root`, `--dry-run`, `-v`) are also accepted after
   the subcommand via a shared argparse parent.
-- README is example-style (badges, contents, TUI, multi-device, FAQ). `customize_readme`
-  replaces the `CLONE_URL_START/END` block with a clean fenced clone command and fills
-  `<your-workspace-url>` / `<your-workspace-folder>`; keep the clone block outside the
-  `TEMPLATE_START/END` block or it is removed first.
-- Nightly CI has a concurrency group, 20-minute timeout, `wsp tree --check` + `wsp doctor`
-  verification, and a JSON doctor summary.
 - Gotchas learned: this clone is single-branch (`remote.origin.fetch` only maps main),
   so `git fetch origin dev` does **not** create `origin/dev`; fetch
   `+refs/heads/dev:refs/remotes/origin/dev`. `git commit-tree` takes no leading `git`.
   gh is unauthenticated here; use the API. GitHub credentials can expire mid-session
-  (API 401, git push "Invalid username or token"); re-auth before releasing.
+  (API 401, git push "Invalid username or token"); re-auth before releasing. A read-only
+  token still lets `git ls-remote` succeed, so test a push before assuming auth is good.
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
-- `wsp update` only fast-forwards a submodule when its configured branch is checked
-  out; dirty trees are stashed as `wsp-update-backup-<path>`. Feature branches and
-  detached HEADs are skipped, never switched.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
+- v1.2.0 local state: `dev` has the feature commits; local `main` is the release commit
+  `eb842e8` with tag `v1.2.0`. Remote is still `dev de7b85b` / `main v1.0.0` because the
+  available credential can read but not push. Re-auth, push `dev`, then push `main` and
+  the tag.

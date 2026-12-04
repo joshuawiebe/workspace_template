@@ -95,6 +95,10 @@ state_read() {
   [[ -n "$STATE_NAME" || -n "$STATE_PREFIX" ]]
 }
 
+if [[ "$PURGE" -eq 1 ]]; then
+  UNINSTALL=1
+fi
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
   state_file="$STATE_DIR/install-$NAME.json"
   [[ -f "$state_file" ]] || state_file="$STATE_FILE"
