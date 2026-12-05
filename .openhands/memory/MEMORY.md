@@ -88,18 +88,25 @@
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
-- v1.4.1 is published: local/remote `main` is release commit `f7edd8ec`, tag
-  `v1.4.1` is pushed, and the GitHub Release is live at
-  https://github.com/joshuawiebe/wsp/releases/tag/v1.4.1. The repo is renamed;
+- v1.5.0 is published: local/remote `main` is release commit `14bf03e5`, tag
+  `v1.5.0` is pushed, and the GitHub Release is live at
+  https://github.com/joshuawiebe/wsp/releases/tag/v1.5.0. The repo is renamed;
   `origin` points at https://github.com/joshuawiebe/wsp.git.
-- The README starts with the branded banner. `assets/wsp-banner.png` is the
+- The README starts with the branded banner at `width="820"` with side spacing,
+  and the slogan remains as text below the title. `assets/wsp-banner.png` is the
   rendered image, `assets/wsp-banner.svg` is the scalable source, and `assets/`
   is part of `FIXED_DIRS` so `wsp tree` keeps the README file tree honest.
+- `wsp import --include NAME` filters by name or owner/name; repeatable. Use it
+  to split one account into `personal/` and `work/` folders. `wsp import
+  --ssh-host HOST` rewrites clone URLs through an SSH alias and implies SSH,
+  which gives two GitHub accounts deterministic identities.
+- `normalize_url` and `origin_repo` accept SSH host aliases; `normalize_subdir`
+  accepts a trailing slash; `wsp remove` removes empty parent directories.
 - GitHub's contributor API lists only Joshua Wiebe. The web contributor sidebar
   briefly showed a cached second contributor after the history rewrite; treat the
   API and `git log --all` as authoritative.
 - Nested submodules work end to end: `wsp add URL linux/linux_kernel`,
   `wsp import --into tools`, recursive README tree, nested status/list/update/
-  remove/cache paths, and relative-path validation. 76 tests pass.
+  remove/cache paths, and relative-path validation. 81 tests pass.
 - Commit history was rewritten to remove all co-author trailers; every commit is
   authored and committed by Joshua Wiebe. New commits must not add co-authors.
