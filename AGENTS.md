@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository is the **workspace template** that ships the `wsp` CLI. Keep it
+This repository is **`wsp`**, the GitHub template that ships the `wsp` CLI. Keep it
 template-only: no PyPI, npm, or generated build output.
 
 ## Branches
@@ -25,6 +25,8 @@ The tests use real temporary Git repositories and need no Docker daemon or netwo
 - `bin/wsp` is stdlib-only Python 3.11+. Optional `rich` is vendored under
   `${XDG_DATA_HOME:-~/.local/share}/wsp/vendor`; never add it as a hard dependency.
 - Keep `.gitmodules` canonical (`path`, `url`, `branch`, `ignore = all`) and sorted.
+- Submodule paths may be nested (`linux/linux_kernel`); keep the README tree
+  recursive and let `wsp import --into DIR` place imports in a subdirectory.
 - Keep the README file tree current with `./bin/wsp tree`; `--check` must pass.
 - Installer state lives in `~/.local/share/wsp/install-<name>.json`.
 - `wsp import` prefers `gh`, then falls back to the GitHub REST API. In an

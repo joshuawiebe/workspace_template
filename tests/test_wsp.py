@@ -164,7 +164,7 @@ class BasicsTests(WspTestCase):
 
     def test_renamed_program_finds_the_root_without_gitmodules(self):
         (self.ws / ".gitmodules").unlink()
-        env = {**self.box.env, "WSP_PROGRAM": "ws"}
+        env = {**self.box.env, "WSP_PROGRAM": "wsp-renamed"}
         result = subprocess.run(
             [sys.executable, str(self.ws / "bin" / "wsp"), "status"],
             cwd=str(self.ws),
@@ -209,6 +209,43 @@ class AddTests(WspTestCase):
         duplicate = self.wsp("add", str(project), "proj")
         self.assertEqual(duplicate.returncode, 1)
         self.assertIn("already", duplicate.stderr)
+
+    def test_add_supports_nested_submodule_paths(self):
+        project = self.box.repo("kernel")
+        result = self.wsp("add", str(project), "linux/linux_kernel", "--commit")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('[submodule "linux/linux_kernel"]', self.gitmodules())
+        self.assertTrue((self.ws / "linux" / "linux_kernel" / "README.md").is_file())
+        record = json.loads(self.wsp("status", "--json").stdout)["submodules"][0]
+        self.assertEqual(record["path"], "linux/linux_kernel")
+        self.assertEqual(self.wsp("status", "linux_kernel").returncode, 0)
+        self.assertEqual(self.wsp("list", "--paths").stdout.strip(), str(self.ws / "linux" / "linux_kernel"))
+        text = (self.ws / "README.md").read_text()
+        self.assertIn("├─ linux/", text)
+        self.assertIn("│  └─ linux_kernel/", text)
+        self.assertEqual(self.wsp("tree", "--check").returncode, 0)
+        removed = self.wsp("remove", "linux_kernel", "--force", "--commit")
+        self.assertEqual(removed.returncode, 0, removed.stderr + removed.stdout)
+        self.assertFalse((self.ws / "linux" / "linux_kernel").exists())
+        self.assertEqual(self.gitmodules(), "")
+
+    def test_tree_renders_deep_nested_paths(self):
+        project = self.box.repo("linux_kernel")
+        result = self.wsp("add", str(project), "linux/kernel/linux_kernel", "--commit")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        text = (self.ws / "README.md").read_text()
+        self.assertIn("├─ linux/", text)
+        self.assertIn("│  └─ kernel/", text)
+        self.assertIn("│     └─ linux_kernel/", text)
+        self.assertEqual(self.wsp("tree", "--check").returncode, 0)
+
+    def test_add_rejects_unsafe_paths(self):
+        project = self.box.repo("proj")
+        for path in ("../escape", "/absolute", "a//b", "a/./b"):
+            result = self.wsp("add", str(project), path)
+            self.assertEqual(result.returncode, 1, path)
+            self.assertRegex(result.stderr.lower(), r"invalid|relative|must not")
+        self.assertFalse((self.box.tmp / "escape").exists())
 
     def test_add_dry_run_changes_nothing(self):
         project = self.box.repo("proj")
@@ -462,7 +499,7 @@ class CustomizeTests(WspTestCase):
         self.assertNotIn("username/repo", text)
 
     def test_customize_leaves_the_template_repo_alone(self):
-        self.prepare("git@github.com:me/workspace_template.git")
+        self.prepare("git@github.com:me/wsp-template.git")
         result = self.wsp("init", "--customize")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         text = (self.ws / "README.md").read_text()
@@ -868,6 +905,42 @@ class ImportTests(WspTestCase):
         self.assertEqual(self.wsp("tree", "--check").returncode, 0)
         log = self.box.git("log", "-1", "--format=%s", cwd=self.ws).stdout.strip()
         self.assertEqual(log, "chore: import 2 GitHub repositories")
+
+    def test_import_into_a_subdirectory_creates_nested_submodules(self):
+        alpha = self.box.repo("alpha")
+        beta = self.box.repo("beta")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("beta", beta)])
+
+        result = self.wsp(
+            "import", "--owner", "me", "--source", "gh", "--yes", "--into", "tools", "--commit"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        content = self.gitmodules()
+        self.assertIn('[submodule "tools/alpha"]', content)
+        self.assertIn('[submodule "tools/beta"]', content)
+        self.assertTrue((self.ws / "tools" / "alpha" / "README.md").is_file())
+        self.assertTrue((self.ws / "tools" / "beta" / "README.md").is_file())
+        text = (self.ws / "README.md").read_text()
+        self.assertIn("├─ tools/", text)
+        self.assertIn("│  ├─ alpha/", text)
+        self.assertIn("│  └─ beta/", text)
+        self.assertEqual(self.wsp("tree", "--check").returncode, 0)
+        payload = json.loads(self.wsp("status", "--json").stdout)
+        self.assertEqual([item["path"] for item in payload["submodules"]], ["tools/alpha", "tools/beta"])
+
+    def test_import_json_reports_the_target_path(self):
+        alpha = self.box.repo("alpha")
+        self.fake_gh([self.repo_json("alpha", alpha)])
+        payload = json.loads(
+            self.wsp("import", "--owner", "me", "--source", "gh", "--into", "tools", "--json").stdout
+        )
+        self.assertEqual(payload["into"], "tools")
+        self.assertEqual(payload["selected"][0]["path"], "tools/alpha")
+
+    def test_import_rejects_an_unsafe_into_path_before_network(self):
+        result = self.wsp("import", "--into", "../escape", "--source", "api", "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid", result.stderr.lower())
 
     def test_import_json_is_a_plan(self):
         alpha = self.box.repo("alpha")
