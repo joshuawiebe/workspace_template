@@ -88,12 +88,13 @@
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
-- v1.5.0 is published: local/remote `main` is release commit `14bf03e5`, tag
-  `v1.5.0` is pushed, and the GitHub Release is live at
-  https://github.com/joshuawiebe/wsp/releases/tag/v1.5.0. The repo is renamed;
+- v1.5.1 is published: local/remote `main` is release commit `d326c3f3`, tag
+  `v1.5.1` is pushed, and the GitHub Release is live at
+  https://github.com/joshuawiebe/wsp/releases/tag/v1.5.1. The repo is renamed;
   `origin` points at https://github.com/joshuawiebe/wsp.git.
-- The README starts with the branded banner at `width="820"` with side spacing,
-  and the slogan remains as text below the title. `assets/wsp-banner.png` is the
+- The README header order is title, slogan, description, badges, nav links, then
+  the branded banner at `width="820"` with side spacing. The slogan is real text,
+  not only part of the image. `assets/wsp-banner.png` is the
   rendered image, `assets/wsp-banner.svg` is the scalable source, and `assets/`
   is part of `FIXED_DIRS` so `wsp tree` keeps the README file tree honest.
 - `wsp import --include NAME` filters by name or owner/name; repeatable. Use it
