@@ -87,8 +87,9 @@
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
-- v1.3.0 is published: `dev` is `ddd685b`, local/remote `main` is the release
-  commit `794f45fc`, tag `v1.3.0` is pushed, and the GitHub Release is live at
+- v1.3.0 is published: `dev` includes the product commit `ddd685b` plus release
+  docs, local/remote `main` is the release commit `794f45fc`, tag `v1.3.0` is
+  pushed, and the GitHub Release is live at
   https://github.com/joshuawiebe/workspace_template/releases/tag/v1.3.0. The
   credential helper supplied a token for `gh release create`; push with the normal
   `origin` remote.
