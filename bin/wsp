@@ -4,8 +4,9 @@
 Single-file CLI, standard library only, Python 3.11+.
 
     wsp status            every submodule: branch, head, dirty, ahead/behind
-    wsp add URL           add a submodule (ignore=all, .gitmodules sorted, README tree)
+    wsp add URL [PATH]    add a submodule; PATH may be nested (linux/linux_kernel)
     wsp import            import GitHub repositories; offers gh install/login
+                          --into DIR places them in a nested subdirectory
     wsp update            fast-forward each submodule, commit the pointer bumps
     wsp sync              initialise and check out the configured branches
     wsp doctor            preflight checks; exit 1 when anything is broken
@@ -46,13 +47,13 @@ try:
 except Exception:  # rich is optional; the CLI stays stdlib-only
     RICH = False
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
 DEFAULT_BRANCH = "main"
 STASH_PREFIX = "wsp-update-backup"
-UPSTREAM = "https://github.com/joshuawiebe/workspace_template"
+UPSTREAM = "https://github.com/joshuawiebe/wsp"
 GITHUB_API = os.environ.get("WSP_GITHUB_API", "https://api.github.com").rstrip("/")
 GITHUB_HOST = "github.com"
 MANIFEST = ".wsp-upstream.json"
@@ -426,25 +427,35 @@ def fixed_node(spec) -> Node:
 
 def build_tree(subs: list[Sub]) -> list[Node]:
     nodes = [fixed_node(spec) for spec in FIXED_DIRS]
-
-    groups: dict[str, list[Sub]] = {}
-    top: list[Sub] = []
-    for sub in sorted(subs, key=lambda item: item.path):
-        if "/" in sub.path:
-            parent, _, _ = sub.path.partition("/")
-            groups.setdefault(parent, []).append(sub)
-        else:
-            top.append(sub)
-    for sub in top:
-        nodes.append(Node(f"{sub.path}/", f"submodule -> {sub.url}"))
-    for parent in sorted(groups):
-        children = [
-            Node(f"{sub.path.split('/', 1)[1]}/", f"submodule -> {sub.url}") for sub in groups[parent]
-        ]
-        nodes.append(Node(f"{parent}/", "nested submodules", children))
-
+    nodes.extend(submodule_nodes(subs))
     nodes.extend(Node(label, comment) for label, comment in ROOT_FILES)
     return nodes
+
+
+def submodule_nodes(subs: list[Sub]) -> list[Node]:
+    tree: dict[str, object] = {}
+    for sub in sorted(subs, key=lambda item: item.path):
+        parts = sub.path.split("/")
+        cursor = tree
+        for part in parts[:-1]:
+            child = cursor.setdefault(part, {})
+            if not isinstance(child, dict):
+                raise WspError(f"invalid nested submodule path: {sub.path}")
+            cursor = child
+        cursor[parts[-1]] = sub
+
+    def convert(mapping: dict[str, object]) -> list[Node]:
+        result = []
+        for name in sorted(mapping):
+            value = mapping[name]
+            if isinstance(value, dict):
+                children = convert(value)
+                result.append(Node(f"{name}/", "nested submodules", children))
+            else:
+                result.append(Node(f"{name}/", f"submodule -> {value.url}"))
+        return result
+
+    return convert(tree)
 
 
 def render_nodes(nodes: list[Node], prefix: str = "") -> list[tuple[str, str]]:
@@ -672,6 +683,7 @@ def cmd_list(ws: Workspace, args) -> int:
 
 
 def add_submodule(ws: Workspace, url: str, path: str, branch: str = DEFAULT_BRANCH) -> None:
+    path = normalize_subdir(path)
     ws.write("submodule", "add", "--branch", branch, url, path)
     ws.write("config", "-f", GITMODULES, f"submodule.{path}.ignore", "all")
     ws.normalize()
@@ -691,7 +703,7 @@ def cmd_add(ws: Workspace, args) -> int:
         raise WspError("no URL given")
 
     default_path = re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
-    path = (args.path or default_path).strip("/")
+    path = normalize_subdir(args.path or default_path)
     if not path:
         raise WspError("could not derive a folder name; pass a path")
 
@@ -1068,8 +1080,24 @@ def normalize_url(url: str) -> str:
     )
 
 
+def normalize_subdir(value: str, label: str = "path") -> str:
+    raw = value.strip().replace("\\", "/")
+    if not raw:
+        raise WspError(f"{label} must not be empty")
+    if raw.startswith("/"):
+        raise WspError(f"{label} must be relative: {value}")
+    parts = raw.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise WspError(f"invalid {label}: {value}")
+    return "/".join(parts)
+
+
+def import_path(repo: Repo, prefix: str) -> str:
+    return f"{prefix}/{repo.name}" if prefix else repo.name
+
+
 def select_repos(
-    ws: Workspace, repos: list[Repo], args, protocol: str
+    ws: Workspace, repos: list[Repo], args, protocol: str, prefix: str = ""
 ) -> tuple[list[Repo], list[tuple[Repo, str]]]:
     existing_paths = {sub.path.casefold() for sub in ws.submodules()}
     existing_urls = {normalize_url(sub.url) for sub in ws.submodules()}
@@ -1079,6 +1107,7 @@ def select_repos(
     skipped: list[tuple[Repo, str]] = []
 
     for repo in sorted(repos, key=lambda item: item.full_name.casefold()):
+        target = import_path(repo, prefix)
         reason = ""
         if repo.name.startswith("."):
             reason = "hidden repository"
@@ -1098,12 +1127,16 @@ def select_repos(
             reason = "private (use without --public-only)"
         elif repo.name.casefold() in excluded or repo.full_name.casefold() in excluded:
             reason = "excluded"
-        elif repo.name.casefold() in existing_paths:
+        elif target.casefold() in existing_paths:
             reason = "already a submodule"
         elif any(
-            path.startswith(repo.name.casefold() + "/") for path in existing_paths
+            path.startswith(target.casefold() + "/") for path in existing_paths
         ):
             reason = "path is already used by a nested submodule"
+        elif any(
+            target.casefold().startswith(path + "/") for path in existing_paths
+        ):
+            reason = "path is inside an existing submodule"
         elif {normalize_url(repo.ssh_url), normalize_url(repo.https_url)} & existing_urls:
             reason = "URL already a submodule"
         elif not repo.branch:
@@ -1118,6 +1151,7 @@ def select_repos(
 def cmd_import(ws: Workspace, args) -> int:
     if args.limit < 1:
         raise WspError("--limit must be positive")
+    prefix = normalize_subdir(args.into, "--into") if args.into else ""
     logged_in = ensure_gh(args, ws.dry_run)
     owner = resolve_owner(args.owner, args.source)
     repos = fetch_repos(owner, args.source, args.limit)
@@ -1126,7 +1160,7 @@ def cmd_import(ws: Workspace, args) -> int:
         origin = ws.out("remote", "get-url", "origin")
         preferred = gh_protocol() if gh_installed() and gh_authenticated() else None
         protocol = "ssh" if origin.startswith("git@") or logged_in or preferred == "ssh" else "https"
-    selected, skipped = select_repos(ws, repos, args, protocol)
+    selected, skipped = select_repos(ws, repos, args, protocol, prefix)
 
     if args.json:
         print(
@@ -1134,9 +1168,11 @@ def cmd_import(ws: Workspace, args) -> int:
                 {
                     "owner": owner,
                     "protocol": protocol,
+                    "into": prefix,
                     "selected": [
                         {
                             "name": repo.name,
+                            "path": import_path(repo, prefix),
                             "full_name": repo.full_name,
                             "url": repo.url(protocol),
                             "branch": repo.branch,
@@ -1155,7 +1191,8 @@ def cmd_import(ws: Workspace, args) -> int:
 
     info(f"{len(selected)} of {len(repos)} repositories selected from {owner} ({protocol})")
     for repo in selected:
-        print(f"  + {repo.name:<32} {repo.branch}{'  private' if repo.private else ''}")
+        target = import_path(repo, prefix)
+        print(f"  + {target:<32} {repo.branch}{'  private' if repo.private else ''}")
     if args.verbose:
         for repo, reason in skipped:
             print(f"  - {repo.name:<32} {reason}")
@@ -1165,7 +1202,8 @@ def cmd_import(ws: Workspace, args) -> int:
         return 0
     if args.dry_run or ws.dry_run:
         for repo in selected:
-            print(f"  would add {repo.name} -> {repo.url(protocol)}")
+            target = import_path(repo, prefix)
+            print(f"  would add {target} -> {repo.url(protocol)}")
         return 0
     if not args.yes:
         if not sys.stdin.isatty():
@@ -1177,12 +1215,13 @@ def cmd_import(ws: Workspace, args) -> int:
 
     failures = 0
     for repo in selected:
+        target = import_path(repo, prefix)
         try:
-            add_submodule(ws, repo.url(protocol), repo.name, repo.branch)
-            success(f"added {repo.name}")
+            add_submodule(ws, repo.url(protocol), target, repo.branch)
+            success(f"added {target}")
         except WspError as error:
             failures += 1
-            warn(f"{repo.name}: {error}")
+            warn(f"{target}: {error}")
 
     added = len(selected) - failures
     if args.commit or args.push:
@@ -2287,7 +2326,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add = cmd_parser("add", help="add a submodule")
     add.add_argument("url", nargs="?", help="SSH/HTTPS URL (prompted when omitted)")
-    add.add_argument("path", nargs="?", help="folder name (default: repo name)")
+    add.add_argument("path", nargs="?", help="relative folder path (default: repo name; may be nested)")
     add.add_argument("--branch", default=DEFAULT_BRANCH)
     add.add_argument("--commit", action="store_true")
     add.add_argument("--push", action="store_true", help="commit and push")
@@ -2297,7 +2336,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     importer = cmd_parser("import", help="add GitHub repositories from an account as submodules")
     importer.add_argument("--owner", help="GitHub user or org (default: the authenticated user)")
-    importer.add_argument("--source", choices=("auto", "gh", "api"), default="auto")
+    importer.add_argument("--source", choices=("auto", "gh", "api"), default="auto", help="gh (installs/logs in when needed), api, or both")
+    importer.add_argument("--into", metavar="DIR", default="", help="place repositories under DIR (nested submodules)")
     protocol = importer.add_mutually_exclusive_group()
     protocol.add_argument("--ssh", action="store_true", help="use SSH URLs")
     protocol.add_argument("--https", action="store_true", help="use HTTPS URLs")
@@ -2307,8 +2347,8 @@ def build_parser() -> argparse.ArgumentParser:
     importer.add_argument("--public-only", action="store_true")
     importer.add_argument("--exclude", action="append", default=[], metavar="NAME")
     importer.add_argument("--limit", type=int, default=1000, help="maximum repositories to list")
-    importer.add_argument("--json", action="store_true", help="print the plan as JSON and stop")
-    importer.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    importer.add_argument("--json", action="store_true", help="print the plan and stop; never install or log in")
+    importer.add_argument("--yes", action="store_true", help="skip confirmation; accept gh install/login on a terminal")
     importer.add_argument("--commit", action="store_true")
     importer.add_argument("--push", action="store_true", help="commit and push")
     importer.add_argument("--sign", action="store_true", help="sign the commit (-S)")

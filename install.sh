@@ -52,7 +52,7 @@ Usage: ./install.sh [options]
 
 Examples:
   ./install.sh --setup
-  ./install.sh --name ws --shell-init
+  ./install.sh --name mywsp --shell-init
   ./install.sh --rich
   ./install.sh --uninstall
   ./install.sh --uninstall --purge
@@ -417,8 +417,8 @@ Enable the folder jump:
   ./install.sh --shell-init        # or let this script append it
 
 Rename or remove:
-  ./install.sh --name ws           # install a second command name
-  ./install.sh --uninstall         # remove this command and its hooks
+  ./install.sh --name mywsp       # install a second command name
+  ./install.sh --uninstall        # remove this command and its hooks
   ./install.sh --uninstall --purge # also remove the vendor directory
 
 Keep $NAME current automatically:
