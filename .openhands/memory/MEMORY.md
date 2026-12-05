@@ -88,10 +88,16 @@
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
-- v1.4.0 is published: local/remote `main` is release commit `c3c3edf5`, tag
-  `v1.4.0` is pushed, and the GitHub Release is live at
-  https://github.com/joshuawiebe/workspace_template/releases/tag/v1.4.0 (the repo
-  is being renamed to `wsp`; GitHub redirects the old URL).
+- v1.4.1 is published: local/remote `main` is release commit `f7edd8ec`, tag
+  `v1.4.1` is pushed, and the GitHub Release is live at
+  https://github.com/joshuawiebe/wsp/releases/tag/v1.4.1. The repo is renamed;
+  `origin` points at https://github.com/joshuawiebe/wsp.git.
+- The README starts with the branded banner. `assets/wsp-banner.png` is the
+  rendered image, `assets/wsp-banner.svg` is the scalable source, and `assets/`
+  is part of `FIXED_DIRS` so `wsp tree` keeps the README file tree honest.
+- GitHub's contributor API lists only Joshua Wiebe. The web contributor sidebar
+  briefly showed a cached second contributor after the history rewrite; treat the
+  API and `git log --all` as authoritative.
 - Nested submodules work end to end: `wsp add URL linux/linux_kernel`,
   `wsp import --into tools`, recursive README tree, nested status/list/update/
   remove/cache paths, and relative-path validation. 76 tests pass.
