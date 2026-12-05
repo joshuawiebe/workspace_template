@@ -1,4 +1,4 @@
-# Project memory — joshuawiebe (homelab + workspace_template)
+# Project memory — joshuawiebe (homelab + wsp)
 
 ## Shape
 - Docker Compose stack, one folder per service under `services/`: traefik, nextcloud, vaultwarden,
@@ -31,10 +31,11 @@
   target with a pull model, plus AdGuard/alerting. Offsite: Hetzner Storage Box.
 - Preferences: CLI-driven tooling, minimal dependencies, no invented image tags.
 
-## Workspace template repo (joshuawiebe/workspace_template, this checkout)
-- One command only: `wsp` (the `ws` alias and `.automations/` were removed in v1.0.0).
-  `wsp <folder>` cds after `eval "$(wsp shell-init)"`; `wsp status <folder>` prints the
-  same status card; `wsp <folder> log` runs git there. `wsp cd <folder>` prints the path.
+## wsp repo (joshuawiebe/wsp, this checkout)
+- One command only: `wsp` (no second short alias and `.automations/` were removed in
+  v1.0.0). `wsp <folder>` cds after `eval "$(wsp shell-init)"`; `wsp status <folder>`
+  prints the same status card; `wsp <folder> log` runs git there. `wsp cd <folder>`
+  prints the path.
 - Distribution is **template-only, no PyPI/npm**: the CLI ships in the repo and
   `wsp upgrade` fetches the template repo, compares VERSION and updates only
   `bin/wsp`, `install.sh`, `completions/wsp.bash`. `.wsp-upstream.json` holds hashes;
@@ -87,11 +88,12 @@
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.
-- v1.3.0 is published: `dev` includes the product commit `ddd685b` plus release
-  docs, local/remote `main` is the release commit `794f45fc`, tag `v1.3.0` is
-  pushed, and the GitHub Release is live at
-  https://github.com/joshuawiebe/workspace_template/releases/tag/v1.3.0. The
-  credential helper supplied a token for `gh release create`; push with the normal
-  `origin` remote.
-- v1.2.0 remains available at
-  https://github.com/joshuawiebe/workspace_template/releases/tag/v1.2.0.
+- v1.4.0 is published: local/remote `main` is release commit `c3c3edf5`, tag
+  `v1.4.0` is pushed, and the GitHub Release is live at
+  https://github.com/joshuawiebe/workspace_template/releases/tag/v1.4.0 (the repo
+  is being renamed to `wsp`; GitHub redirects the old URL).
+- Nested submodules work end to end: `wsp add URL linux/linux_kernel`,
+  `wsp import --into tools`, recursive README tree, nested status/list/update/
+  remove/cache paths, and relative-path validation. 76 tests pass.
+- Commit history was rewritten to remove all co-author trailers; every commit is
+  authored and committed by Joshua Wiebe. New commits must not add co-authors.
