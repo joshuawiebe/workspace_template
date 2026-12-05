@@ -1,8 +1,8 @@
 <div align="center">
 
-# wsp
+<img src="assets/wsp-banner.png" alt="wsp — One workspace. Every project. One command." width="100%">
 
-**One workspace. Every project. One command.**
+# wsp
 
 `wsp` turns a Git super-repo full of submodules into a workspace you can clone on every machine. It shows the state of every project at a glance, fast-forwards them safely, keeps `.gitmodules` and the README tree in sync, and updates itself from this template.
 
@@ -144,7 +144,7 @@ The bash script is only the bootstrap. It finds Python 3.11+, installs the comma
 `wsp tui` is a keyboard-driven view of the whole workspace. It uses the Python standard library (`curses`), so it works with no extra packages.
 
 ```text
-┌ wsp 1.4.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
+┌ wsp 1.4.1  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
 │  NAME          BRANCH     HEAD      STATE        AHEAD/BEHIND             │
 │> api           main       a1b2c3d   clean        +0/-0                    │
 │  web           main       9f8e7d6   dirty        +1/-2                    │
@@ -397,8 +397,8 @@ python3 -m unittest discover -s tests
 Shipping a release runs the suite, builds a product tree with the dev-only paths removed, commits it to `main`, tags it and pushes:
 
 ```bash
-python3 tests/release.py --version 1.4.0
-python3 tests/release.py --version 1.4.0 --pr      # open a release PR instead
+python3 tests/release.py --version 1.4.1
+python3 tests/release.py --version 1.4.1 --pr      # open a release PR instead
 ```
 
 `tests/release.py` refuses a dirty tree, the wrong branch or failing tests. The release commit never contains `tests/` or the test workflow, so `main` stays clean for people who clone it.
@@ -507,6 +507,9 @@ workspace/
 │  └─ workflows/             # all workflows for github automations
 │     ├─ nightly-update.yml  # automated nightly updates at 02:00 UTC
 │     └─ import-repos.yml    # import account repositories from the Actions tab
+├─ assets/                   # README banner and brand assets
+│  ├─ wsp-banner.png         # dark banner used at the top of this README
+│  └─ wsp-banner.svg         # scalable source for the banner
 ├─ bin/                      # the wsp CLI (one file, stdlib only)
 │  └─ wsp                    # status, add, import, update, sync, doctor, tree, upgrade
 ├─ completions/              # shell completion
