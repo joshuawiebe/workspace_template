@@ -47,7 +47,7 @@ try:
 except Exception:  # rich is optional; the CLI stays stdlib-only
     RICH = False
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
@@ -204,7 +204,9 @@ class Repo:
     archived: bool = False
     template: bool = False
 
-    def url(self, protocol: str) -> str:
+    def url(self, protocol: str, ssh_host: str = "github.com") -> str:
+        if protocol == "ssh" and ssh_host and ssh_host != "github.com":
+            return re.sub(r"^git@[^:]+:", f"git@{ssh_host}:", self.ssh_url)
         return self.ssh_url if protocol == "ssh" else self.https_url
 
 
@@ -1075,7 +1077,9 @@ def fetch_repos(owner: str, source: str, limit: int) -> list[Repo]:
 
 def origin_repo(ws: Workspace) -> str:
     origin = ws.out("remote", "get-url", "origin")
-    match = re.search(r"github\.com[:/](.+?)(?:\.git)?$", origin)
+    match = re.search(
+        r"(?:github\.com[:/]|git@[^:]+:|ssh://git@[^/]+/)(.+?)(?:\.git)?$", origin
+    )
     return match.group(1).casefold() if match else ""
 
 
@@ -1083,9 +1087,8 @@ def normalize_url(url: str) -> str:
     value = url.strip().casefold().rstrip("/")
     if value.endswith(".git"):
         value = value[:-4]
-    return value.replace("ssh://git@github.com/", "https://github.com/").replace(
-        "git@github.com:", "https://github.com/"
-    )
+    value = re.sub(r"^ssh://git@[^/]+/", "https://github.com/", value)
+    return re.sub(r"^git@[^:]+:", "https://github.com/", value)
 
 
 def normalize_subdir(value: str, label: str = "path") -> str:
@@ -1094,6 +1097,9 @@ def normalize_subdir(value: str, label: str = "path") -> str:
         raise WspError(f"{label} must not be empty")
     if raw.startswith("/"):
         raise WspError(f"{label} must be relative: {value}")
+    raw = raw.rstrip("/")
+    if not raw:
+        raise WspError(f"{label} must not be empty")
     parts = raw.split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise WspError(f"invalid {label}: {value}")
@@ -1111,6 +1117,7 @@ def select_repos(
     existing_urls = {normalize_url(sub.url) for sub in ws.submodules()}
     workspace_repo = origin_repo(ws)
     excluded = {value.strip().casefold() for value in args.exclude if value.strip()}
+    included = {value.strip().casefold() for value in args.include if value.strip()}
     selected: list[Repo] = []
     skipped: list[tuple[Repo, str]] = []
 
@@ -1135,6 +1142,10 @@ def select_repos(
             reason = "private (use without --public-only)"
         elif repo.name.casefold() in excluded or repo.full_name.casefold() in excluded:
             reason = "excluded"
+        elif included and not (
+            repo.name.casefold() in included or repo.full_name.casefold() in included
+        ):
+            reason = "not included"
         elif target.casefold() in existing_paths:
             reason = "already a submodule"
         elif any(
@@ -1160,11 +1171,17 @@ def cmd_import(ws: Workspace, args) -> int:
     if args.limit < 1:
         raise WspError("--limit must be positive")
     prefix = normalize_subdir(args.into, "--into") if args.into else ""
+    ssh_host_arg = args.ssh_host
+    ssh_host = (ssh_host_arg or "github.com").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", ssh_host):
+        raise WspError(f"invalid --ssh-host: {args.ssh_host}")
+    if args.https and ssh_host_arg is not None:
+        raise WspError("--ssh-host requires SSH URLs; remove --https")
     logged_in = ensure_gh(args, ws.dry_run)
     owner = resolve_owner(args.owner, args.source)
     repos = fetch_repos(owner, args.source, args.limit)
-    protocol = "ssh" if args.ssh else "https"
-    if not args.ssh and not args.https:
+    protocol = "ssh" if args.ssh or ssh_host_arg is not None else "https"
+    if not args.ssh and not args.https and ssh_host_arg is None:
         origin = ws.out("remote", "get-url", "origin")
         preferred = gh_protocol() if gh_installed() and gh_authenticated() else None
         protocol = "ssh" if origin.startswith("git@") or logged_in or preferred == "ssh" else "https"
@@ -1176,13 +1193,14 @@ def cmd_import(ws: Workspace, args) -> int:
                 {
                     "owner": owner,
                     "protocol": protocol,
+                    "ssh_host": ssh_host,
                     "into": prefix,
                     "selected": [
                         {
                             "name": repo.name,
                             "path": import_path(repo, prefix),
                             "full_name": repo.full_name,
-                            "url": repo.url(protocol),
+                            "url": repo.url(protocol, ssh_host),
                             "branch": repo.branch,
                             "private": repo.private,
                         }
@@ -1211,7 +1229,7 @@ def cmd_import(ws: Workspace, args) -> int:
     if args.dry_run or ws.dry_run:
         for repo in selected:
             target = import_path(repo, prefix)
-            print(f"  would add {target} -> {repo.url(protocol)}")
+            print(f"  would add {target} -> {repo.url(protocol, ssh_host)}")
         return 0
     if not args.yes:
         if not sys.stdin.isatty():
@@ -1225,7 +1243,7 @@ def cmd_import(ws: Workspace, args) -> int:
     for repo in selected:
         target = import_path(repo, prefix)
         try:
-            add_submodule(ws, repo.url(protocol), target, repo.branch)
+            add_submodule(ws, repo.url(protocol, ssh_host), target, repo.branch)
             success(f"added {target}")
         except WspError as error:
             failures += 1
@@ -1271,6 +1289,13 @@ def cmd_remove(ws: Workspace, args) -> int:
             print(f"  would remove {path}")
         else:
             shutil.rmtree(path)
+    parent = path.parent
+    while parent != ws.root and parent.is_dir() and not any(parent.iterdir()):
+        if ws.dry_run:
+            print(f"  would remove empty {parent}")
+        else:
+            parent.rmdir()
+        parent = parent.parent
     if any(item.path == sub.path for item in ws.submodules()):
         ws.write("config", "-f", GITMODULES, "--remove-section", f"submodule.{sub.path}", check=False)
 
@@ -2349,10 +2374,17 @@ def build_parser() -> argparse.ArgumentParser:
     protocol = importer.add_mutually_exclusive_group()
     protocol.add_argument("--ssh", action="store_true", help="use SSH URLs")
     protocol.add_argument("--https", action="store_true", help="use HTTPS URLs")
+    importer.add_argument(
+        "--ssh-host",
+        metavar="HOST",
+        default=None,
+        help="SSH host alias to use in clone URLs (for example github-work); implies SSH",
+    )
     importer.add_argument("--include-forks", action="store_true")
     importer.add_argument("--include-archived", action="store_true")
     importer.add_argument("--include-templates", action="store_true")
     importer.add_argument("--public-only", action="store_true")
+    importer.add_argument("--include", action="append", default=[], metavar="NAME", help="only import NAME or owner/NAME; repeatable")
     importer.add_argument("--exclude", action="append", default=[], metavar="NAME")
     importer.add_argument("--limit", type=int, default=1000, help="maximum repositories to list")
     importer.add_argument("--json", action="store_true", help="print the plan and stop; never install or log in")

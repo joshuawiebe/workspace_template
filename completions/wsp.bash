@@ -32,7 +32,7 @@ _wsp() {
     status) COMPREPLY=($(compgen -W "$(_wsp_modules) --json" -- "$cur")) ;;
     list) COMPREPLY=($(compgen -W "--json --urls --paths" -- "$cur")) ;;
     add) COMPREPLY=($(compgen -W "--branch --commit --push --sign --message" -- "$cur")) ;;
-    import) COMPREPLY=($(compgen -W "--owner --source --into --ssh --https --include-forks --include-archived --include-templates --public-only --exclude --limit --json --yes --commit --push --sign --message" -- "$cur")) ;;
+    import) COMPREPLY=($(compgen -W "--owner --source --into --ssh --https --ssh-host --include-forks --include-archived --include-templates --public-only --include --exclude --limit --json --yes --commit --push --sign --message" -- "$cur")) ;;
     remove) COMPREPLY=($(compgen -W "$(_wsp_modules) --force --commit --sign --message" -- "$cur")) ;;
     update) COMPREPLY=($(compgen -W "$(_wsp_modules) --no-pull --no-push --no-stash --normalize-only --ci --sign --message" -- "$cur")) ;;
     sync) COMPREPLY=($(compgen -W "--no-checkout --no-pull" -- "$cur")) ;;
