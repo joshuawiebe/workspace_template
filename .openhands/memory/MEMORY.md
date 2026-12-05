@@ -65,15 +65,25 @@
   `python3 tests/release.py --version X.Y.Z` runs the suite, builds the dev tree minus
   `tests`, the test workflow, `AGENTS.md` and `.openhands` with a temp index, commits to
   main, tags, pushes and creates the GitHub Release (gh, then API with GITHUB_TOKEN).
-- Tests: `python3 -m unittest discover -s tests` — 61 tests, real temp git repos, no
-  mocks/network. Global flags (`--root`, `--dry-run`, `-v`) are also accepted after
+- v1.3.0 adds automatic `gh` bootstrap to `wsp import`: missing `gh` asks to
+  install through the detected package manager; an installed but unauthenticated
+  `gh` starts `gh auth login --hostname github.com --web --git-protocol ssh`.
+  `--yes` accepts those offers only on a real TTY; `--dry-run`, `--json`,
+  `--source api` and non-interactive runs never install/log in. `--source gh`
+  forces the CLI path; `gh config get git_protocol` selects SSH when configured;
+  the first browser login also selects SSH. `doctor` reports the optional CLI.
+- Tests: `python3 -m unittest discover -s tests` — 70 tests, real temp git repos,
+  fake `gh`/package-manager scripts and a local REST server; no real network.
+  Global flags (`--root`, `--dry-run`, `-v`) are also accepted after
   the subcommand via a shared argparse parent.
 - Gotchas learned: this clone is single-branch (`remote.origin.fetch` only maps main),
   so `git fetch origin dev` does **not** create `origin/dev`; fetch
   `+refs/heads/dev:refs/remotes/origin/dev`. `git commit-tree` takes no leading `git`.
-  gh is unauthenticated here; use the API. GitHub credentials can expire mid-session
-  (API 401, git push "Invalid username or token"); re-auth before releasing. A read-only
-  token still lets `git ls-remote` succeed, so test a push before assuming auth is good.
+  The `gh` CLI may be installed but not logged in; the git credential helper can
+  still exchange a token for pushes and `gh release create` via `GH_TOKEN`.
+  GitHub credentials can expire mid-session (API 401, git push "Invalid username or token");
+  re-auth before releasing. A read-only token still lets `git ls-remote` succeed,
+  so test a push before assuming auth is good.
 - Local-path submodules are refused unless `protocol.file.allow=always`; tests set it
   through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`.
 - `shell-init` is dispatched before `find_root`, so it works outside a workspace.

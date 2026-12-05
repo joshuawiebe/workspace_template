@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import re
 import shutil
 import subprocess
@@ -55,7 +56,17 @@ class Sandbox:
             "GIT_CONFIG_KEY_0": "protocol.file.allow",
             "GIT_CONFIG_VALUE_0": "always",
         }
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        for key in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "WSP_GITHUB_API",
+            "WSP_UPSTREAM",
+            "WSP_PROGRAM",
+            "WSP_ROOT",
+        ):
             self.env.pop(key, None)
 
     def cleanup(self) -> None:
@@ -145,6 +156,25 @@ class BasicsTests(WspTestCase):
     def test_list_json_is_empty(self):
         result = self.wsp("list", "--json")
         self.assertEqual(json.loads(result.stdout), [])
+
+    def test_list_rejects_two_output_formats(self):
+        result = self.wsp("list", "--urls", "--paths")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not allowed", result.stderr)
+
+    def test_renamed_program_finds_the_root_without_gitmodules(self):
+        (self.ws / ".gitmodules").unlink()
+        env = {**self.box.env, "WSP_PROGRAM": "ws"}
+        result = subprocess.run(
+            [sys.executable, str(self.ws / "bin" / "wsp"), "status"],
+            cwd=str(self.ws),
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no submodules", result.stdout)
 
 
 class TuiTests(WspTestCase):
@@ -664,6 +694,15 @@ class LifecycleTests(WspTestCase):
         self.assertTrue((self.ws / "proj" / ".git").exists())
         self.assertEqual(self.wsp("tree", "--check").returncode, 0)
 
+    def test_init_dry_run_does_not_write_the_manifest_or_customize(self):
+        self.box.git("remote", "add", "origin", "git@github.com:me/myrepo.git", cwd=self.ws)
+        (self.ws / "README.md").write_text(CUSTOMIZE_README)
+        before = (self.ws / "README.md").read_text()
+        result = self.wsp("--dry-run", "init", "--customize")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse((self.ws / ".wsp-upstream.json").exists())
+        self.assertEqual((self.ws / "README.md").read_text(), before)
+
 
 class ShellInitTests(WspTestCase):
     def test_name_option_uses_the_alias(self):
@@ -675,17 +714,98 @@ class ShellInitTests(WspTestCase):
 
 
 class ImportTests(WspTestCase):
-    def fake_gh(self, payload: list[dict]) -> None:
+    def fake_gh(
+        self,
+        payload: list[dict],
+        auth_ok: bool = True,
+        login_marker: Path | None = None,
+        git_protocol: str | None = None,
+    ) -> None:
         directory = self.box.tmp / "fake-gh"
         directory.mkdir(exist_ok=True)
         script = directory / "gh"
+        marker_check = (
+            f"Path({str(login_marker)!r}).exists()"
+            if login_marker is not None
+            else repr(auth_ok)
+        )
+        protocol_check = (
+            "if sys.argv[1:4] == ['config', 'get', 'git_protocol']:\n"
+            f"    print({git_protocol!r})\n"
+            "    raise SystemExit(0)\n"
+            if git_protocol is not None
+            else ""
+        )
         script.write_text(
             "#!/usr/bin/env python3\n"
-            "import json\n"
-            f"print(json.dumps({payload!r}))\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:3] == ['auth', 'status']:\n"
+            f"    raise SystemExit(0 if {marker_check} else 1)\n"
+            "if sys.argv[1:3] == ['auth', 'login']:\n"
+            + (
+                f"    Path({str(login_marker)!r}).write_text('ok')\n"
+                if login_marker is not None
+                else ""
+            )
+            + "    raise SystemExit(0)\n"
+            + protocol_check
+            + f"print(json.dumps({payload!r}))\n"
         )
         script.chmod(0o755)
         self.box.env["PATH"] = f"{directory}:{self.box.env['PATH']}"
+
+    def hide_gh(self) -> None:
+        directory = self.box.tmp / "no-gh"
+        directory.mkdir(exist_ok=True)
+        git = shutil.which("git")
+        assert git
+        os.symlink(git, directory / "git")
+        self.box.env["PATH"] = str(directory)
+
+    def fake_package_manager(self, payload: list[dict], marker: Path) -> None:
+        directory = self.box.tmp / "no-gh"
+        directory.mkdir(exist_ok=True)
+        git = shutil.which("git")
+        assert git
+        os.symlink(git, directory / "git")
+        template = directory / "gh-template"
+        template.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "marker = Path(" + repr(str(marker)) + ")\n"
+            "if sys.argv[1:3] == ['auth', 'status']:\n"
+            "    raise SystemExit(0 if marker.exists() else 1)\n"
+            "if sys.argv[1:3] == ['auth', 'login']:\n"
+            "    marker.write_text('ok')\n"
+            "    raise SystemExit(0)\n"
+            f"print(json.dumps({payload!r}))\n"
+        )
+        template.chmod(0o755)
+        apt = directory / "apt-get"
+        apt.write_text(
+            f"#!{sys.executable}\n"
+            "import os, shutil, sys\n"
+            "if sys.argv[1] == 'update':\n"
+            "    raise SystemExit(0)\n"
+            "if sys.argv[1] == 'install':\n"
+            "    here = os.path.dirname(os.path.abspath(__file__))\n"
+            "    target = os.path.join(here, 'gh')\n"
+            "    shutil.copy2(os.path.join(here, 'gh-template'), target)\n"
+            "    os.chmod(target, 0o755)\n"
+            "    raise SystemExit(0)\n"
+            "raise SystemExit(1)\n"
+        )
+        apt.chmod(0o755)
+        sudo = directory / "sudo"
+        sudo.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            "os.execvp(sys.argv[1], sys.argv[1:])\n"
+        )
+        sudo.chmod(0o755)
+        self.box.env["PATH"] = str(directory)
 
     def repo_json(self, name: str, path: Path, **overrides) -> dict:
         item = {
@@ -824,6 +944,143 @@ class ImportTests(WspTestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         plan = json.loads(result.stdout)
         self.assertEqual([item["name"] for item in plan["selected"]], ["alpha"])
+
+    def test_import_gh_missing_in_noninteractive_mode_explains(self):
+        self.hide_gh()
+        result = self.wsp("import", "--owner", "me", "--source", "gh", "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not installed", result.stderr)
+
+    def test_import_gh_unauthenticated_in_noninteractive_mode_explains(self):
+        self.fake_gh([], auth_ok=False)
+        result = self.wsp("import", "--owner", "me", "--source", "gh", "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not logged in", result.stderr)
+
+    def test_import_auto_falls_back_to_the_api_when_gh_is_missing(self):
+        self.hide_gh()
+        payload = [
+            {
+                "name": "alpha",
+                "full_name": "me/alpha",
+                "ssh_url": "git@github.com:me/alpha.git",
+                "clone_url": "https://github.com/me/alpha.git",
+                "default_branch": "main",
+                "private": False,
+                "fork": False,
+                "archived": False,
+                "is_template": False,
+            }
+        ]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if not self.path.startswith("/users/me/repos"):
+                    self.send_error(404)
+                    return
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.box.env["WSP_GITHUB_API"] = f"http://127.0.0.1:{server.server_address[1]}"
+
+        result = self.wsp("import", "--owner", "me", "--source", "auto", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        plan = json.loads(result.stdout)
+        self.assertEqual([item["name"] for item in plan["selected"]], ["alpha"])
+
+    def test_import_uses_gh_configured_ssh_protocol(self):
+        alpha = self.box.repo("alpha")
+        self.fake_gh([self.repo_json("alpha", alpha)], git_protocol="ssh")
+        result = self.wsp("import", "--owner", "me", "--source", "gh", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["protocol"], "ssh")
+        self.assertEqual(payload["selected"][0]["url"], str(alpha))
+
+    def test_import_yes_starts_the_gh_login_and_uses_ssh(self):
+        alpha = self.box.repo("alpha")
+        marker = self.box.tmp / "gh-login"
+        self.fake_gh(
+            [self.repo_json("alpha", alpha)],
+            auth_ok=False,
+            login_marker=marker,
+        )
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI),
+                    "--root",
+                    str(self.ws),
+                    "import",
+                    "--owner",
+                    "me",
+                    "--source",
+                    "gh",
+                    "--yes",
+                    "--commit",
+                ],
+                cwd=str(self.ws),
+                env=self.box.env,
+                stdin=slave,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue(marker.is_file())
+        self.assertIn("(ssh)", result.stdout)
+        self.assertIn('[submodule "alpha"]', self.gitmodules())
+
+    def test_import_yes_installs_gh_when_it_is_missing(self):
+        marker = self.box.tmp / "gh-login"
+        self.fake_package_manager([], marker)
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI),
+                    "--root",
+                    str(self.ws),
+                    "import",
+                    "--owner",
+                    "me",
+                    "--source",
+                    "gh",
+                    "--yes",
+                ],
+                cwd=str(self.ws),
+                env=self.box.env,
+                stdin=slave,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("installed the GitHub CLI", result.stdout)
+        self.assertTrue(marker.is_file())
+        self.assertIn("nothing to import", result.stdout)
 
 
 class InstallerTests(unittest.TestCase):

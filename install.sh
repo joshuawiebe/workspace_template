@@ -46,7 +46,7 @@ Usage: ./install.sh [options]
   --shell-init     add the folder-jump hook to ~/.bashrc and ~/.zshrc
   --upgrade-timer  install a weekly systemd user timer that runs "$NAME upgrade"
   --uninstall      remove the command, completion, timer and shell hook
-  --purge          with --uninstall, also remove ~/.local/share/wsp
+  --purge          uninstall and remove ~/.local/share/wsp
   -y, --yes        assume yes for prompts (useful in scripts)
   -h, --help       show this help
 
@@ -398,7 +398,7 @@ Next steps:
   $NAME status          # submodules, branches, dirty state
   $NAME tui             # interactive dashboard (arrow keys)
   $NAME add <url>       # add a project as a submodule
-  $NAME import          # import all GitHub repositories from an account
+  $NAME import          # import GitHub repos (offers to install/sign in to gh)
   $NAME update          # fast-forward everything and commit the bumps
   $NAME doctor          # preflight checks
   $NAME upgrade         # update $NAME from the template repository

@@ -27,8 +27,12 @@ The tests use real temporary Git repositories and need no Docker daemon or netwo
 - Keep `.gitmodules` canonical (`path`, `url`, `branch`, `ignore = all`) and sorted.
 - Keep the README file tree current with `./bin/wsp tree`; `--check` must pass.
 - Installer state lives in `~/.local/share/wsp/install-<name>.json`.
-- `wsp import` uses `gh` first and falls back to the GitHub REST API. Tests set
-  `WSP_GITHUB_API` to a local HTTP server; never call the real API in tests.
+- `wsp import` prefers `gh`, then falls back to the GitHub REST API. In an
+  interactive terminal it offers to install `gh` and starts `gh auth login`
+  (`--web`, SSH protocol); `--dry-run`, `--json`, `--source api` and
+  non-interactive runs never install or log in. Tests use fake `gh`/package
+  manager scripts and set `WSP_GITHUB_API` to a local HTTP server; never call the
+  real API in tests.
 - GitHub Actions import uses the `GH_PAT` secret for account-wide listing and
   `GITHUB_TOKEN` for pushing the workspace.
 

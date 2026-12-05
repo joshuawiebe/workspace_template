@@ -66,13 +66,14 @@ A submodule workspace is a great idea with a bad user interface. Git gives you `
 |---|---|
 | **One command** | `wsp status`, `add`, `import`, `remove`, `update`, `sync`, `tree`, `doctor`, `exec`, `path`, `cd`, `tui`, `upgrade` |
 | **Import everything** | `wsp import` lists your GitHub repositories and adds the ones you choose as submodules; a workflow can run it from the browser |
+| **Smart GitHub setup** | On a terminal, `wsp import` offers to install the GitHub CLI and starts the browser login when needed; it falls back to a token/API in scripts and CI |
 | **Interactive dashboard** | `wsp tui` — arrow keys, project details, update, sync and doctor without leaving the terminal |
 | **Safe updates** | Dirty submodules are stashed and restored; feature branches and detached HEADs are reported, never switched |
 | **Quiet history** | `ignore = all` keeps pointer drift out of `git status`; `wsp status` is the dashboard |
 | **Self-upgrade** | `wsp upgrade` pulls the latest tool from this template, keeps your edits, and resolves conflicts as `<file>.wsp-new` |
 | **Multi-device** | Clone on every machine, `wsp sync` after a pull, optional weekly upgrade timer |
-| **Zero dependencies** | Python 3.11+ and Git. `rich` is optional for prettier tables |
-| **Tests on `dev`** | 61 tests against real temporary Git repositories; `main` stays clean for users |
+| **Zero required extras** | Python 3.11+ and Git. `gh` and `rich` are optional; `wsp import` can bootstrap `gh` for you |
+| **Tests on `dev`** | 70 tests against real temporary Git repositories; `main` stays clean for users |
 
 ## Quick start
 
@@ -129,6 +130,7 @@ The bash script is only the bootstrap. It finds Python 3.11+, installs the comma
 ```
 
 - **Python missing?** The installer asks before using apt, dnf, yum, pacman, zypper, apk or Homebrew. In a non-interactive script, pass `--install-python` (or `--no-install-python` to refuse).
+- **GitHub CLI?** Optional. On a terminal, `wsp import` offers to install `gh` and starts the browser login; CI should provide `GH_TOKEN` instead.
 - **Rename it.** `--name ws` (or `--alias ws`) writes a tiny wrapper with `WSP_PROGRAM=ws`; `ws --version`, `ws shell-init` and the completion all use the new name. You can install several names.
 - **Remove it.** `--uninstall` reads `~/.local/share/wsp/install.json`, removes the wrapper, completion, timer and shell hook, and leaves the repository alone.
 - **Pin the interpreter.** When the selected Python is not the default `python3`, the wrapper points at the exact interpreter, so a 3.10 system Python cannot run the CLI by accident.
@@ -139,7 +141,7 @@ The bash script is only the bootstrap. It finds Python 3.11+, installs the comma
 `wsp tui` is a keyboard-driven view of the whole workspace. It uses the Python standard library (`curses`), so it works with no extra packages.
 
 ```text
-┌ wsp 1.2.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
+┌ wsp 1.3.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
 │  NAME          BRANCH     HEAD      STATE        AHEAD/BEHIND             │
 │> api           main       a1b2c3d   clean        +0/-0                    │
 │  web           main       9f8e7d6   dirty        +1/-2                    │
@@ -166,22 +168,30 @@ When stdout is not a terminal, `wsp tui` prints the status table instead, so it 
 
 `wsp import` lists repositories from your account (or `--owner org`) and adds the selected ones as submodules. It skips the workspace itself, hidden repositories, forks, archived and template repositories, duplicates and anything already present.
 
+On an interactive terminal it also sets up GitHub for you:
+
+- if `gh` is missing, it asks to install the GitHub CLI;
+- if `gh` is installed but not logged in, it starts the browser login with the SSH git protocol;
+- the first import after that login uses SSH URLs.
+
 ```bash
-gh auth login
-wsp import --owner "$(gh api user --jq .login)" --dry-run
-wsp import --owner "$(gh api user --jq .login)" --yes --commit --push
+wsp import --dry-run                 # see the plan; no install or login
+wsp import --yes --commit --push     # install/login if needed, then import
+wsp import --owner your-org --dry-run
 ```
+
+It never installs or logs in during `--dry-run`, `--json`, or a non-interactive/CI run. In those cases it uses `GH_TOKEN`/`GITHUB_TOKEN`, `--owner`, or `--source api`. `--source gh` forces the CLI path and fails with a clear message if `gh` cannot be used; `--source api` skips the CLI entirely.
 
 With a token instead of `gh`:
 
 ```bash
 export GH_TOKEN=github_pat_...
-wsp import --owner your-name --dry-run
+wsp import --source api --owner your-name --dry-run
 ```
 
 | Flag | Effect |
 |---|---|
-| `--ssh` / `--https` | URL style; default follows the workspace `origin` |
+| `--ssh` / `--https` | URL style; default follows the workspace `origin` or gh's configured protocol (the first browser login uses SSH) |
 | `--include-forks` | Include forks (skipped by default) |
 | `--include-archived` | Include archived repositories |
 | `--include-templates` | Include template repositories |
@@ -189,9 +199,11 @@ wsp import --owner your-name --dry-run
 | `--exclude NAME` | Skip a name or `owner/name`; repeatable |
 | `--limit N` | Maximum repositories to list (default 1000) |
 | `--source auto\|gh\|api` | Prefer `gh`, the REST API, or try `gh` then the API |
-| `--json` | Print the plan and stop |
-| `--yes` | Skip the confirmation prompt |
+| `--json` | Print the plan and stop; never installs or logs in |
+| `--yes` | Skip the confirmation prompt; in a terminal it also accepts the gh install/login offers |
 | `--commit` / `--push` | Commit the new submodules, optionally push |
+
+The automatic setup is deliberately conservative: `--yes` only auto-installs/logs in when stdin is a real terminal. CI and cron jobs stay non-interactive and should provide a token.
 
 ### Import from GitHub Actions
 
@@ -213,7 +225,7 @@ The repository includes `.github/workflows/import-repos.yml`. It runs from **Act
 | `wsp tui` | Interactive dashboard |
 | `wsp list [--urls\|--paths\|--json]` | Names, URLs or absolute paths |
 | `wsp add <url> [path]` | Add a submodule. `--branch main`, `--commit`, `--push`, `--sign`, `-m MSG`. Prompts for the URL when omitted |
-| `wsp import` | Add repositories from a GitHub account or org. `--owner`, `--ssh`/`--https`, `--include-forks`, `--include-archived`, `--include-templates`, `--public-only`, `--exclude`, `--limit`, `--json`, `--yes`, `--commit`, `--push` |
+| `wsp import` | Add repositories from a GitHub account or org. Offers to install/log in to `gh` on a terminal. `--owner`, `--source`, `--ssh`/`--https`, `--include-forks`, `--include-archived`, `--include-templates`, `--public-only`, `--exclude`, `--limit`, `--json`, `--yes`, `--commit`, `--push`, `--sign`, `-m MSG` |
 | `wsp remove <name>` | Deinit, `git rm`, drop the cache and the folder. `--force` discards local changes |
 | `wsp update [name...]` | Fast-forward each submodule, stage the pointer bumps, commit and push. `--no-pull`, `--no-push`, `--no-stash`, `--normalize-only`, `--ci` |
 | `wsp sync` | `git submodule sync` + `update --init --recursive`, then check out the configured branch and pull |
@@ -359,8 +371,8 @@ python3 -m unittest discover -s tests
 Shipping a release runs the suite, builds a product tree with the dev-only paths removed, commits it to `main`, tags it and pushes:
 
 ```bash
-python3 tests/release.py --version 1.2.0
-python3 tests/release.py --version 1.2.0 --pr      # open a release PR instead
+python3 tests/release.py --version 1.3.0
+python3 tests/release.py --version 1.3.0 --pr      # open a release PR instead
 ```
 
 `tests/release.py` refuses a dirty tree, the wrong branch or failing tests. The release commit never contains `tests/` or the test workflow, so `main` stays clean for people who clone it.
@@ -434,9 +446,13 @@ Stashes are named `wsp-update-backup-<submodule>`.
 - Are the URLs SSH (`git@github.com:...`)? Run `wsp convert-ssh`.
 - If the key is not a signing key, remove `commit.gpgsign` from the workflow.
 
+### Does `wsp import` install `gh` for me?
+
+Yes, but only when you run it in an interactive terminal and it needs the GitHub CLI. It asks before installing `gh`, and starts the browser login if the CLI is installed but not authenticated. `--yes` accepts those prompts; `--dry-run`, `--json`, CI and cron never install or log in. Use `GH_TOKEN` or `--source api` in automation.
+
 ### Is there a package (pip, npm, Homebrew)?
 
-No. The template is the distribution: one clone gives you the CLI, the workflow and the docs. That keeps the workspace self-contained and the upgrade path in one place. `rich` is the only optional extra.
+No. The template is the distribution: one clone gives you the CLI, the workflow and the docs. That keeps the workspace self-contained and the upgrade path in one place. `gh` and `rich` are the only optional extras.
 
 ### Does it work on Windows?
 

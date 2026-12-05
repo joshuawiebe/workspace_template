@@ -160,7 +160,7 @@ def api_release(tag: str, version: str, body: str) -> bool:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             data = json.load(response)
     except urllib.error.HTTPError as error:
         print(f":: API release failed: {error.code} {error.read().decode()[:200]}")
