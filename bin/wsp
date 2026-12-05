@@ -5,6 +5,7 @@ Single-file CLI, standard library only, Python 3.11+.
 
     wsp status            every submodule: branch, head, dirty, ahead/behind
     wsp add URL           add a submodule (ignore=all, .gitmodules sorted, README tree)
+    wsp import            import GitHub repositories; offers gh install/login
     wsp update            fast-forward each submodule, commit the pointer bumps
     wsp sync              initialise and check out the configured branches
     wsp doctor            preflight checks; exit 1 when anything is broken
@@ -45,7 +46,7 @@ try:
 except Exception:  # rich is optional; the CLI stays stdlib-only
     RICH = False
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
@@ -53,6 +54,7 @@ DEFAULT_BRANCH = "main"
 STASH_PREFIX = "wsp-update-backup"
 UPSTREAM = "https://github.com/joshuawiebe/workspace_template"
 GITHUB_API = os.environ.get("WSP_GITHUB_API", "https://api.github.com").rstrip("/")
+GITHUB_HOST = "github.com"
 MANIFEST = ".wsp-upstream.json"
 MANAGED = ("bin/wsp", "install.sh", "completions/wsp.bash")
 
@@ -146,7 +148,11 @@ def fail(message: str) -> None:
 def looks_like_root(path: Path) -> bool:
     if not (path / ".git").exists():
         return False
-    return (path / "bin" / PROGRAM).is_file() or (path / GITMODULES).is_file()
+    return (
+        (path / "bin" / PROGRAM).is_file()
+        or (path / "bin" / "wsp").is_file()
+        or (path / GITMODULES).is_file()
+    )
 
 
 def find_root(explicit: str | None = None) -> Path:
@@ -712,6 +718,167 @@ def github_token() -> str | None:
     return os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
 
 
+def run_visible(args: list[str]) -> int:
+    """Run an interactive command with the user's terminal attached."""
+    try:
+        return subprocess.run(args, check=False).returncode
+    except FileNotFoundError:
+        raise WspError(f"command not found: {args[0]}") from None
+    except OSError as error:
+        raise WspError(f"could not run {args[0]}: {error}") from None
+
+
+def privileged(args: list[str]) -> list[str]:
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        return args
+    sudo = shutil.which("sudo")
+    if not sudo:
+        raise WspError("root or sudo is required to install the GitHub CLI")
+    return [sudo, *args]
+
+
+def gh_installed() -> bool:
+    return bool(shutil.which("gh"))
+
+
+def gh_authenticated() -> bool:
+    if not gh_installed():
+        return False
+    return Shell().run(["gh", "auth", "status", "--hostname", GITHUB_HOST], check=False).ok
+
+
+def gh_protocol() -> str | None:
+    if not gh_installed():
+        return None
+    result = Shell().run(["gh", "config", "get", "git_protocol"], check=False)
+    value = result.out.strip().lower()
+    return value if value in ("ssh", "https") else None
+
+
+def install_gh() -> None:
+    info("installing the GitHub CLI...")
+    commands: list[tuple[list[str], bool]] = []
+    if sys.platform == "darwin":
+        if not shutil.which("brew"):
+            raise WspError("Homebrew is required to install gh on macOS; see https://cli.github.com/")
+        commands = [(["brew", "install", "gh"], False)]
+    elif shutil.which("apt-get"):
+        commands = [
+            (["apt-get", "update"], True),
+            (["apt-get", "install", "-y", "gh"], True),
+        ]
+    elif shutil.which("dnf"):
+        commands = [(["dnf", "install", "-y", "gh"], True)]
+    elif shutil.which("yum"):
+        commands = [(["yum", "install", "-y", "gh"], True)]
+    elif shutil.which("pacman"):
+        commands = [(["pacman", "-S", "--needed", "--noconfirm", "github-cli"], True)]
+    elif shutil.which("zypper"):
+        commands = [(["zypper", "--non-interactive", "install", "gh"], True)]
+    elif shutil.which("apk"):
+        commands = [(["apk", "add", "--no-cache", "github-cli"], True)]
+    else:
+        raise WspError("no supported package manager found; install gh from https://cli.github.com/")
+
+    for command, needs_root in commands:
+        code = run_visible(privileged(command) if needs_root else command)
+        if code != 0 and "update" not in command:
+            raise WspError(
+                f"could not install the GitHub CLI (`{' '.join(command)}` failed); "
+                "install it from https://cli.github.com/ or use --source api"
+            )
+    if not gh_installed():
+        raise WspError("gh is still not available; install it from https://cli.github.com/")
+    success("installed the GitHub CLI")
+
+
+def login_gh() -> None:
+    info("starting GitHub browser login (SSH)...")
+    code = run_visible(
+        [
+            "gh",
+            "auth",
+            "login",
+            "--hostname",
+            GITHUB_HOST,
+            "--web",
+            "--git-protocol",
+            "ssh",
+        ]
+    )
+    if code != 0 or not gh_authenticated():
+        raise WspError("GitHub login did not complete; run `gh auth login` and retry")
+    success("GitHub CLI is logged in")
+
+
+def confirm(question: str, default: bool = True) -> bool:
+    if not sys.stdin.isatty():
+        return default
+    suffix = "[Y/n]" if default else "[y/N]"
+    try:
+        answer = input(f"{question} {suffix} ").strip().lower()
+    except EOFError:
+        return default
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+def ensure_gh(args, dry_run: bool) -> bool:
+    """Offer to install and sign in to gh before a command that prefers it.
+
+    Returns True when this call performed the SSH browser login, so the import can
+    use SSH without asking a second protocol question.
+    """
+    if args.source == "api":
+        return False
+    explicit = args.source == "gh"
+    token = github_token()
+    interactive = sys.stdin.isatty() and not args.json
+    no_prompt = dry_run or args.json or not interactive
+    auto_yes = args.yes and not no_prompt
+
+    def fallback(message: str) -> None:
+        if explicit:
+            raise WspError(message)
+        if args.json:
+            warn(f"{message}; using the GitHub API")
+        else:
+            info(f"{message}; using the GitHub API")
+
+    if not gh_installed():
+        if not explicit and token:
+            return False
+        if no_prompt:
+            fallback(
+                "GitHub CLI is not installed; install it from https://cli.github.com/ "
+                "or use --source api"
+            )
+            return False
+        if not auto_yes and not confirm("GitHub CLI (gh) is not installed. Install it now?"):
+            fallback("GitHub CLI is not installed")
+            return False
+        install_gh()
+
+    if gh_authenticated():
+        return False
+    if token:
+        if explicit:
+            raise WspError(
+                "GitHub CLI is not authenticated and GH_TOKEN/GITHUB_TOKEN is set; "
+                "update the token or unset it before running `gh auth login`"
+            )
+        return False
+    if no_prompt:
+        fallback("GitHub CLI is not logged in; run `gh auth login`")
+        return False
+    if not auto_yes and not confirm("GitHub CLI is not logged in. Start browser login now?"):
+        fallback("GitHub CLI is not logged in")
+        return False
+    login_gh()
+    return True
+
+
 def gh_repos(owner: str, limit: int) -> list[Repo]:
     if not shutil.which("gh"):
         raise WspError("gh is not installed")
@@ -907,7 +1074,7 @@ def select_repos(
     existing_paths = {sub.path.casefold() for sub in ws.submodules()}
     existing_urls = {normalize_url(sub.url) for sub in ws.submodules()}
     workspace_repo = origin_repo(ws)
-    excluded = {value.casefold() for value in args.exclude}
+    excluded = {value.strip().casefold() for value in args.exclude if value.strip()}
     selected: list[Repo] = []
     skipped: list[tuple[Repo, str]] = []
 
@@ -951,12 +1118,14 @@ def select_repos(
 def cmd_import(ws: Workspace, args) -> int:
     if args.limit < 1:
         raise WspError("--limit must be positive")
+    logged_in = ensure_gh(args, ws.dry_run)
     owner = resolve_owner(args.owner, args.source)
     repos = fetch_repos(owner, args.source, args.limit)
     protocol = "ssh" if args.ssh else "https"
     if not args.ssh and not args.https:
         origin = ws.out("remote", "get-url", "origin")
-        protocol = "ssh" if origin.startswith("git@") else "https"
+        preferred = gh_protocol() if gh_installed() and gh_authenticated() else None
+        protocol = "ssh" if origin.startswith("git@") or logged_in or preferred == "ssh" else "https"
     selected, skipped = select_repos(ws, repos, args, protocol)
 
     if args.json:
@@ -1616,6 +1785,9 @@ def seed_manifest(ws: Workspace) -> None:
     path = ws.root / MANIFEST
     if path.is_file():
         return
+    if ws.dry_run:
+        print(f"  would write {MANIFEST}")
+        return
     files = {rel: sha256_file(ws.root / rel) for rel in MANAGED if (ws.root / rel).is_file()}
     write_manifest(ws, {"source": UPSTREAM, "ref": "main", "version": VERSION, "files": files})
 
@@ -1914,8 +2086,11 @@ def customize_readme(ws: Workspace) -> None:
             changed |= new_text != text
             text = new_text
     if changed:
-        path.write_text(text)
-        success(f"customized {README}")
+        if ws.dry_run:
+            print(f"  would customize {README}")
+        else:
+            path.write_text(text)
+            success(f"customized {README}")
 
 
 def cmd_doctor(ws: Workspace, args) -> int:
@@ -1928,6 +2103,15 @@ def cmd_doctor(ws: Workspace, args) -> int:
         add("ok", "git available", ws.out("--version"))
     else:
         add("fail", "git available", "install git")
+
+    if gh_installed():
+        add(
+            "ok",
+            "GitHub CLI (optional)",
+            "logged in" if gh_authenticated() else "installed; `wsp import` can sign in",
+        )
+    else:
+        add("ok", "GitHub CLI (optional)", "not installed; `wsp import` can install it")
 
     if not (ws.root / ".git").exists():
         add("fail", "workspace is a git checkout", str(ws.root))
@@ -2096,8 +2280,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     listing = cmd_parser("list", help="print submodule names")
     listing.add_argument("--json", action="store_true")
-    listing.add_argument("--urls", action="store_true")
-    listing.add_argument("--paths", action="store_true")
+    listing_format = listing.add_mutually_exclusive_group()
+    listing_format.add_argument("--urls", action="store_true")
+    listing_format.add_argument("--paths", action="store_true")
     listing.set_defaults(func=cmd_list)
 
     add = cmd_parser("add", help="add a submodule")
