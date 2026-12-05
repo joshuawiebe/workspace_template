@@ -47,7 +47,7 @@ try:
 except Exception:  # rich is optional; the CLI stays stdlib-only
     RICH = False
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
