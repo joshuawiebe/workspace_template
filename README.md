@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="assets/wsp-banner.png" alt="wsp — One workspace. Every project. One command." width="100%">
+<img src="assets/wsp-banner.png" alt="wsp — One workspace. Every project. One command." width="820">
 
 # wsp
+
+**One workspace. Every project. One command.**
 
 `wsp` turns a Git super-repo full of submodules into a workspace you can clone on every machine. It shows the state of every project at a glance, fast-forwards them safely, keeps `.gitmodules` and the README tree in sync, and updates itself from this template.
 
@@ -29,6 +31,7 @@
 - [Interactive dashboard](#interactive-dashboard)
 - [Import your GitHub repositories](#import-your-github-repositories)
 - [Nested submodules](#nested-submodules)
+- [Personal and work accounts](#personal-and-work-accounts)
 - [Commands](#commands)
 - [Folder shortcuts](#folder-shortcuts)
 - [Keeping `wsp` up to date](#keeping-wsp-up-to-date)
@@ -66,6 +69,7 @@ A submodule workspace is a great idea with a bad user interface. Git gives you `
 | **One command** | `wsp status`, `add`, `import`, `remove`, `update`, `sync`, `tree`, `doctor`, `exec`, `path`, `cd`, `tui`, `upgrade` |
 | **Import everything** | `wsp import` lists your GitHub repositories and adds the ones you choose as submodules; a workflow can run it from the browser |
 | **Nested submodules** | Put projects in subdirectories such as `linux/linux_kernel`; `wsp import --into DIR` does it in bulk |
+| **Personal + work** | Keep `personal/` and `work/` in one workspace; `--include` selects repositories, `--ssh-host` routes each account through its own SSH key |
 | **Smart GitHub setup** | On a terminal, `wsp import` offers to install the GitHub CLI and starts the browser login when needed; it falls back to a token/API in scripts and CI |
 | **Interactive dashboard** | `wsp tui` — arrow keys, project details, update, sync and doctor without leaving the terminal |
 | **Safe updates** | Dirty submodules are stashed and restored; feature branches and detached HEADs are reported, never switched |
@@ -73,7 +77,7 @@ A submodule workspace is a great idea with a bad user interface. Git gives you `
 | **Self-upgrade** | `wsp upgrade` pulls the latest tool from this template, keeps your edits, and resolves conflicts as `<file>.wsp-new` |
 | **Multi-device** | Clone on every machine, `wsp sync` after a pull, optional weekly upgrade timer |
 | **Zero required extras** | Python 3.11+ and Git. `gh` and `rich` are optional; `wsp import` can bootstrap `gh` for you |
-| **Tests on `dev`** | 76 tests against real temporary Git repositories; `main` stays clean for users |
+| **Tests on `dev`** | 81 tests against real temporary Git repositories; `main` stays clean for users |
 
 ## Quick start
 
@@ -144,7 +148,7 @@ The bash script is only the bootstrap. It finds Python 3.11+, installs the comma
 `wsp tui` is a keyboard-driven view of the whole workspace. It uses the Python standard library (`curses`), so it works with no extra packages.
 
 ```text
-┌ wsp 1.4.1  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
+┌ wsp 1.5.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
 │  NAME          BRANCH     HEAD      STATE        AHEAD/BEHIND             │
 │> api           main       a1b2c3d   clean        +0/-0                    │
 │  web           main       9f8e7d6   dirty        +1/-2                    │
@@ -169,7 +173,7 @@ When stdout is not a terminal, `wsp tui` prints the status table instead, so it 
 
 ## Import your GitHub repositories
 
-`wsp import` lists repositories from your account (or `--owner org`) and adds the selected ones as submodules. It skips the workspace itself, hidden repositories, forks, archived and template repositories, duplicates and anything already present.
+`wsp import` lists repositories from your account (or `--owner org`) and adds the selected ones as submodules. It skips the workspace itself, hidden repositories, forks, archived and template repositories, duplicates and anything already present. Use `--include`/`--exclude` to select a subset, and `--ssh-host` to route a second GitHub account through its own SSH alias.
 
 On an interactive terminal it also sets up GitHub for you:
 
@@ -195,10 +199,12 @@ wsp import --source api --owner your-name --dry-run
 | Flag | Effect |
 |---|---|
 | `--ssh` / `--https` | URL style; default follows the workspace `origin` or gh's configured protocol (the first browser login uses SSH) |
+| `--ssh-host HOST` | Write clone URLs through an SSH alias such as `github-work`; implies SSH |
 | `--include-forks` | Include forks (skipped by default) |
 | `--include-archived` | Include archived repositories |
 | `--include-templates` | Include template repositories |
 | `--public-only` | Skip private repositories |
+| `--include NAME` | Import only a name or `owner/name`; repeatable |
 | `--exclude NAME` | Skip a name or `owner/name`; repeatable |
 | `--into DIR` | Place imported repositories under `DIR`, e.g. `--into tools` creates `tools/<repo>` |
 | `--limit N` | Maximum repositories to list (default 1000) |
@@ -243,6 +249,75 @@ wsp remove linux_kernel
 
 The Linux kernel is a very large clone; the example shows the layout, not a required import. Use `--dry-run` first when a repository is large.
 
+## Personal and work accounts
+
+Keep the separation in the workspace layout, not in the repository URL:
+
+```text
+workspace/
+├─ personal/
+│  ├─ blog/
+│  └─ dotfiles/
+└─ work/
+   ├─ backend/
+   └─ frontend/
+```
+
+### One GitHub account
+
+Use `--owner` to choose the account or organisation, `--into` to choose the folder, and `--include` to pick repositories when personal and work live under the same owner:
+
+```bash
+wsp import --owner your-name --into personal \
+  --include blog --include dotfiles --yes --commit
+
+wsp import --owner your-work-org --into work \
+  --include backend --include frontend --yes --commit
+```
+
+If everything lives under one account, repeat `--include` for the personal repositories, then run a second import for the work repositories. `--exclude` is the inverse. Both flags accept a repository name or `owner/name` and may be repeated.
+
+### Two GitHub accounts
+
+Use a separate SSH key and host alias per account. Add this to `~/.ssh/config` on every machine:
+
+```text
+Host github-personal
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/id_ed25519_personal
+  IdentitiesOnly yes
+
+Host github-work
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/id_ed25519_work
+  IdentitiesOnly yes
+```
+
+Then point `wsp import` at the alias with `--ssh --ssh-host`:
+
+```bash
+GH_TOKEN="$PERSONAL_TOKEN" wsp import --source api \
+  --owner your-personal --into personal \
+  --ssh --ssh-host github-personal --yes --commit
+
+GH_TOKEN="$WORK_TOKEN" wsp import --source api \
+  --owner your-work-org --into work \
+  --ssh --ssh-host github-work --yes --commit
+```
+
+`--ssh-host github-personal` writes `git@github-personal:owner/repo.git` into `.gitmodules`. Clones then use the matching key without switching the active `gh` account. `wsp sync`, `wsp update`, `wsp add` and plain `git submodule update` all respect those aliases. Test each alias first:
+
+```bash
+ssh -T git@github-personal
+ssh -T git@github-work
+```
+
+For interactive use, `gh auth login` and `gh auth switch --user <account>` also work, but SSH aliases are deterministic for cron, CI and multiple devices. A token is only needed for listing repositories; cloning private submodules still uses the SSH key.
+
+The folder split is organisational, not a security boundary: GitHub permissions and each account's repositories remain the source of truth. Never commit tokens; `.gitmodules` should contain host aliases and repository paths only.
+
 ## Commands
 
 | Command | What it does |
@@ -251,7 +326,7 @@ The Linux kernel is a very large clone; the example shows the layout, not a requ
 | `wsp tui` | Interactive dashboard |
 | `wsp list [--urls\|--paths\|--json]` | Names, URLs or absolute paths |
 | `wsp add <url> [path]` | Add a submodule. `path` may be nested, e.g. `linux/linux_kernel`. `--branch main`, `--commit`, `--push`, `--sign`, `-m MSG`. Prompts for the URL when omitted |
-| `wsp import` | Add repositories from a GitHub account or org. Offers to install/log in to `gh` on a terminal. `--owner`, `--source`, `--into DIR`, `--ssh`/`--https`, `--include-forks`, `--include-archived`, `--include-templates`, `--public-only`, `--exclude`, `--limit`, `--json`, `--yes`, `--commit`, `--push`, `--sign`, `-m MSG` |
+| `wsp import` | Add repositories from a GitHub account or org. Offers to install/log in to `gh` on a terminal. `--owner`, `--source`, `--into DIR`, `--ssh`/`--https`, `--ssh-host HOST`, `--include-forks`, `--include-archived`, `--include-templates`, `--public-only`, `--include`, `--exclude`, `--limit`, `--json`, `--yes`, `--commit`, `--push`, `--sign`, `-m MSG` |
 | `wsp remove <name>` | Deinit, `git rm`, drop the cache and the folder. `--force` discards local changes |
 | `wsp update [name...]` | Fast-forward each submodule, stage the pointer bumps, commit and push. `--no-pull`, `--no-push`, `--no-stash`, `--normalize-only`, `--ci` |
 | `wsp sync` | `git submodule sync` + `update --init --recursive`, then check out the configured branch and pull |
@@ -397,8 +472,8 @@ python3 -m unittest discover -s tests
 Shipping a release runs the suite, builds a product tree with the dev-only paths removed, commits it to `main`, tags it and pushes:
 
 ```bash
-python3 tests/release.py --version 1.4.1
-python3 tests/release.py --version 1.4.1 --pr      # open a release PR instead
+python3 tests/release.py --version 1.5.0
+python3 tests/release.py --version 1.5.0 --pr      # open a release PR instead
 ```
 
 `tests/release.py` refuses a dirty tree, the wrong branch or failing tests. The release commit never contains `tests/` or the test workflow, so `main` stays clean for people who clone it.

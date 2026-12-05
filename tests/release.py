@@ -6,10 +6,10 @@ workflow, `AGENTS.md` and `.openhands/`. The release commit is built from the de
 with those dev-only paths removed, so tests and agent notes never reach `main`.
 
 Usage:
-    python3 tests/release.py --version 1.4.1
-    python3 tests/release.py --version 1.4.1 --no-parent   # first release
-    python3 tests/release.py --version 1.4.1 --pr          # open a PR instead
-    python3 tests/release.py --version 1.4.1 --dry-run
+    python3 tests/release.py --version 1.5.0
+    python3 tests/release.py --version 1.5.0 --no-parent   # first release
+    python3 tests/release.py --version 1.5.0 --pr          # open a PR instead
+    python3 tests/release.py --version 1.5.0 --dry-run
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ def github_release(tag: str, version: str, body: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="release the product tree to main")
-    parser.add_argument("--version", required=True, help="version to release, e.g. 1.4.1")
+    parser.add_argument("--version", required=True, help="version to release, e.g. 1.5.0")
     parser.add_argument("--notes", help="release notes (default: generated)")
     parser.add_argument("--no-parent", action="store_true", help="first release: main has no parent")
     parser.add_argument("--pr", action="store_true", help="push a release branch and open a PR")

@@ -227,7 +227,15 @@ class AddTests(WspTestCase):
         removed = self.wsp("remove", "linux_kernel", "--force", "--commit")
         self.assertEqual(removed.returncode, 0, removed.stderr + removed.stdout)
         self.assertFalse((self.ws / "linux" / "linux_kernel").exists())
+        self.assertFalse((self.ws / "linux").exists())
         self.assertEqual(self.gitmodules(), "")
+
+    def test_add_accepts_a_trailing_slash_on_a_nested_path(self):
+        project = self.box.repo("api")
+        result = self.wsp("add", str(project), "services/api/")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('[submodule "services/api"]', self.gitmodules())
+        self.assertTrue((self.ws / "services" / "api" / "README.md").is_file())
 
     def test_tree_renders_deep_nested_paths(self):
         project = self.box.repo("linux_kernel")
@@ -937,10 +945,61 @@ class ImportTests(WspTestCase):
         self.assertEqual(payload["into"], "tools")
         self.assertEqual(payload["selected"][0]["path"], "tools/alpha")
 
+    def test_import_include_filters_by_name_or_full_name(self):
+        alpha = self.box.repo("alpha")
+        beta = self.box.repo("beta")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("beta", beta)])
+
+        payload = json.loads(
+            self.wsp("import", "--owner", "me", "--source", "gh", "--include", "me/alpha", "--json").stdout
+        )
+        self.assertEqual([item["name"] for item in payload["selected"]], ["alpha"])
+        self.assertTrue(any(item["name"] == "beta" and item["reason"] == "not included" for item in payload["skipped"]))
+
+    def test_import_can_split_personal_and_work_folders(self):
+        alpha = self.box.repo("alpha")
+        beta = self.box.repo("beta")
+        self.fake_gh([self.repo_json("alpha", alpha), self.repo_json("beta", beta)])
+
+        personal = self.wsp(
+            "import", "--owner", "me", "--source", "gh", "--into", "personal", "--include", "alpha", "--yes", "--commit"
+        )
+        work = self.wsp(
+            "import", "--owner", "me", "--source", "gh", "--into", "work", "--include", "beta", "--yes", "--commit"
+        )
+        self.assertEqual(personal.returncode, 0, personal.stderr + personal.stdout)
+        self.assertEqual(work.returncode, 0, work.stderr + work.stdout)
+        self.assertTrue((self.ws / "personal" / "alpha" / "README.md").is_file())
+        self.assertTrue((self.ws / "work" / "beta" / "README.md").is_file())
+        self.assertIn('[submodule "personal/alpha"]', self.gitmodules())
+        self.assertIn('[submodule "work/beta"]', self.gitmodules())
+        self.assertEqual(self.wsp("tree", "--check").returncode, 0)
+
+    def test_import_ssh_host_rewrites_clone_urls(self):
+        alpha = self.box.repo("alpha")
+        self.fake_gh(
+            [self.repo_json("alpha", alpha, sshUrl="git@github.com:me/alpha.git")]
+        )
+        payload = json.loads(
+            self.wsp(
+                "import", "--owner", "me", "--source", "gh", "--ssh", "--ssh-host", "github-work", "--json"
+            ).stdout
+        )
+        self.assertEqual(payload["protocol"], "ssh")
+        self.assertEqual(payload["ssh_host"], "github-work")
+        self.assertEqual(payload["selected"][0]["url"], "git@github-work:me/alpha.git")
+
     def test_import_rejects_an_unsafe_into_path_before_network(self):
         result = self.wsp("import", "--into", "../escape", "--source", "api", "--json")
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid", result.stderr.lower())
+
+    def test_import_rejects_ssh_host_with_https(self):
+        result = self.wsp(
+            "import", "--source", "api", "--https", "--ssh-host", "github-work", "--json"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ssh-host", result.stderr)
 
     def test_import_json_is_a_plan(self):
         alpha = self.box.repo("alpha")
