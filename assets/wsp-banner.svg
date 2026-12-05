@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1672 941" role="img" aria-labelledby="title desc">
+  <title id="title">wsp — One workspace. Every project. One command.</title>
+  <desc id="desc">Dark banner with the wsp folder mark, a submodule tree, and the wsp tagline.</desc>
+
+  <defs>
+    <radialGradient id="background" cx="48%" cy="48%" r="78%">
+      <stop offset="0" stop-color="#15171b"/>
+      <stop offset="0.58" stop-color="#0d0e11"/>
+      <stop offset="1" stop-color="#07080a"/>
+    </radialGradient>
+    <linearGradient id="folder" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#555b64"/>
+      <stop offset="0.55" stop-color="#30343a"/>
+      <stop offset="1" stop-color="#1b1e23"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#24272d" stop-opacity="0"/>
+      <stop offset="0.12" stop-color="#2d3138"/>
+      <stop offset="0.86" stop-color="#2d3138"/>
+      <stop offset="1" stop-color="#24272d" stop-opacity="0"/>
+    </linearGradient>
+    <style>
+      .wordmark { font-family: Inter, "Segoe UI", Helvetica, Arial, sans-serif; font-weight: 800; letter-spacing: -7px; }
+      .tagline { font-family: Inter, "Segoe UI", Helvetica, Arial, sans-serif; font-weight: 500; }
+      .tree-label { font-family: Inter, "Segoe UI", Helvetica, Arial, sans-serif; font-weight: 500; }
+    </style>
+  </defs>
+
+  <rect width="1672" height="941" fill="url(#background)"/>
+
+  <!-- GitHub mark, oversized and cropped, as a quiet background shape. -->
+  <g transform="translate(-178 28) scale(28)" fill="#17191d" opacity="0.9">
+    <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>
+  </g>
+
+  <!-- Folder mark. -->
+  <g transform="translate(515 300)">
+    <path d="M12 44C12 32 20 24 32 24H88L112 48H196C208 48 216 56 216 68V156C216 168 208 176 196 176H32C20 176 12 168 12 156Z"
+          fill="url(#folder)" stroke="#f4f5f6" stroke-width="11" stroke-linejoin="round"/>
+    <path d="M26 150L202 150L180 102L26 102Z" fill="#4c5057" opacity="0.55"/>
+  </g>
+
+  <text class="wordmark" x="762" y="470" fill="#f7f8fa" font-size="224">wsp</text>
+
+  <!-- Submodule tree. -->
+  <g fill="none" stroke="#6a6e76" stroke-width="3" stroke-linecap="round" opacity="0.72">
+    <path d="M1244 176V510"/>
+    <path d="M1244 252H1310"/>
+    <path d="M1244 324H1310"/>
+    <path d="M1244 396H1310"/>
+    <path d="M1244 468H1310"/>
+  </g>
+
+  <g transform="translate(1248 148) scale(0.25)">
+    <path d="M12 44C12 32 20 24 32 24H88L112 48H196C208 48 216 56 216 68V156C216 168 208 176 196 176H32C20 176 12 168 12 156Z"
+          fill="none" stroke="#8a8f97" stroke-width="12" stroke-linejoin="round"/>
+  </g>
+  <text class="tree-label" x="1348" y="190" fill="#a0a5ac" font-size="44">wsp</text>
+
+  <g transform="translate(1320 226) scale(0.22)">
+    <path d="M12 44C12 32 20 24 32 24H88L112 48H196C208 48 216 56 216 68V156C216 168 208 176 196 176H32C20 176 12 168 12 156Z"
+          fill="none" stroke="#7d828a" stroke-width="12" stroke-linejoin="round"/>
+  </g>
+  <text class="tree-label" x="1410" y="268" fill="#9aa0a6" font-size="42">frontend</text>
+
+  <g transform="translate(1320 298) scale(0.22)">
+    <path d="M12 44C12 32 20 24 32 24H88L112 48H196C208 48 216 56 216 68V156C216 168 208 176 196 176H32C20 176 12 168 12 156Z"
+          fill="none" stroke="#7d828a" stroke-width="12" stroke-linejoin="round"/>
+  </g>
+  <text class="tree-label" x="1410" y="340" fill="#9aa0a6" font-size="42">backend</text>
+
+  <g transform="translate(1320 370) scale(0.22)">
+    <path d="M12 44C12 32 20 24 32 24H88L112 48H196C208 48 216 56 216 68V156C216 168 208 176 196 176H32C20 176 12 168 12 156Z"
+          fill="none" stroke="#7d828a" stroke-width="12" stroke-linejoin="round"/>
+  </g>
+  <text class="tree-label" x="1410" y="412" fill="#9aa0a6" font-size="42">docs</text>
+
+  <g transform="translate(1320 442) scale(0.22)">
+    <path d="M12 44C12 32 20 24 32 24H88L112 48H196C208 48 216 56 216 68V156C216 168 208 176 196 176H32C20 176 12 168 12 156Z"
+          fill="none" stroke="#7d828a" stroke-width="12" stroke-linejoin="round"/>
+  </g>
+  <text class="tree-label" x="1410" y="484" fill="#9aa0a6" font-size="42">tools</text>
+
+  <!-- Tagline and rule. -->
+  <text class="tagline" x="258" y="716" fill="#e7e8ea" font-size="58">One workspace. Every project. <tspan fill="#3b9eff">One command.</tspan></text>
+  <path d="M252 792H1480" stroke="url(#rule)" stroke-width="2"/>
+</svg>

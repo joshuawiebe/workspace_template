@@ -47,7 +47,7 @@ try:
 except Exception:  # rich is optional; the CLI stays stdlib-only
     RICH = False
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 GITMODULES = ".gitmodules"
 README = "README.md"
 TREE_FENCE = "```filetree"
@@ -393,6 +393,14 @@ FIXED_DIRS = [
                     ("import-repos.yml", "import account repositories from the Actions tab"),
                 ],
             )
+        ],
+    ),
+    (
+        "assets/",
+        "README banner and brand assets",
+        [
+            ("wsp-banner.png", "dark banner used at the top of this README"),
+            ("wsp-banner.svg", "scalable source for the banner"),
         ],
     ),
     (
