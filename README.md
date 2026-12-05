@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="assets/wsp-banner.png" alt="wsp — One workspace. Every project. One command." width="820">
-
 # wsp
 
 **One workspace. Every project. One command.**
@@ -16,6 +14,8 @@
 [![GitHub template](https://img.shields.io/badge/GitHub-template-2ea44f?logo=github)](https://github.com/joshuawiebe/wsp/generate)
 
 [Quick start](#quick-start) · [TUI](#interactive-dashboard) · [Import repos](#import-your-github-repositories) · [Commands](#commands) · [Upgrade](#keeping-wsp-up-to-date) · [Multi-device](#multi-device-workflow) · [Nightly CI](#nightly-cicd)
+
+<img src="assets/wsp-banner.png" alt="wsp — One workspace. Every project. One command." width="820">
 
 </div>
 
@@ -148,7 +148,7 @@ The bash script is only the bootstrap. It finds Python 3.11+, installs the comma
 `wsp tui` is a keyboard-driven view of the whole workspace. It uses the Python standard library (`curses`), so it works with no extra packages.
 
 ```text
-┌ wsp 1.5.0  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
+┌ wsp 1.5.1  ·  ~/workspace  ·  3 projects ─────────────────────────────────┐
 │  NAME          BRANCH     HEAD      STATE        AHEAD/BEHIND             │
 │> api           main       a1b2c3d   clean        +0/-0                    │
 │  web           main       9f8e7d6   dirty        +1/-2                    │
@@ -472,8 +472,8 @@ python3 -m unittest discover -s tests
 Shipping a release runs the suite, builds a product tree with the dev-only paths removed, commits it to `main`, tags it and pushes:
 
 ```bash
-python3 tests/release.py --version 1.5.0
-python3 tests/release.py --version 1.5.0 --pr      # open a release PR instead
+python3 tests/release.py --version 1.5.1
+python3 tests/release.py --version 1.5.1 --pr      # open a release PR instead
 ```
 
 `tests/release.py` refuses a dirty tree, the wrong branch or failing tests. The release commit never contains `tests/` or the test workflow, so `main` stays clean for people who clone it.
